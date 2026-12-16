@@ -1,0 +1,445 @@
+import { randomBytes } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import {
+  test as base,
+  expect,
+  type APIRequestContext,
+  type APIResponse,
+  type Browser,
+  type BrowserContext,
+  type Request,
+  type Response,
+  type TestInfo,
+} from '@playwright/test';
+
+export const SENTRY_NOTE_NAME = 'testdino-sentry.json';
+export const MAX_RECORDED_CALLS = 1000;
+export const MAX_PAGE_TRACES = 100;
+// Limits of the note format (schema/testdino-sentry.v1.schema.json). A reader may drop a note past any of them.
+export const MAX_NOTE_BYTES = 256 * 1024;
+export const MAX_PATH_LENGTH = 512;
+export const MAX_UNTRACED = 20;
+const MAX_LINK_TRACES = 20;
+// An envelope's header line is a few hundred bytes; decoding only this much keeps large uploads cheap.
+const ENVELOPE_HEADER_BYTES = 4096;
+// The sentry-trace meta tag sits in <head>.
+const HTML_HEAD_BYTES = 64 * 1024;
+const SETTLE_MS = 2000;
+
+const SENTRY_TRACE = /^([0-9a-f]{32})-[0-9a-f]{16}(?:-[01])?$/;
+const TRACE_ID = /^[0-9a-f]{32}$/;
+const SENTRY_META = /<meta\s+name=["']sentry-trace["']\s+content=["']([^"']+)["']/i;
+const SENTRY_META_REVERSED = /<meta\s+content=["']([^"']+)["']\s+name=["']sentry-trace["']/i;
+const ORG_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
+const UNTRACED_TYPES = new Set(['fetch', 'xhr', 'document']);
+
+function isDebugEnabled(): boolean {
+  const flag = process.env.PLAYWRIGHT_SENTRY_DEBUG ?? process.env.TESTDINO_DEBUG;
+  return flag === 'true' || flag === '1';
+}
+
+export interface SentryCall {
+  traceId: string;
+  method: string;
+  path: string;
+  status: number | null;
+}
+
+// A 5xx call that carried no sentry-trace header: Sentry can't be asked about it, so it shows a setup gap.
+export interface UntracedCall {
+  method: string;
+  path: string;
+  status: number;
+}
+
+export interface SentryNote {
+  v: 1;
+  calls: SentryCall[];
+  // Trace ids the app's own Sentry SDK reported from the page, so an error on a page that made no API call can still be matched.
+  pageTraces: string[];
+  untraced?: UntracedCall[];
+}
+
+/** Where `request` calls get a sentry-trace header: a URL prefix or origin, or a pattern tested against the full URL. */
+export type SentryTraceTargets = (string | RegExp)[];
+
+export function parseSentryTrace(header: string | undefined): string | null {
+  return header ? (SENTRY_TRACE.exec(header.trim())?.[1] ?? null) : null;
+}
+
+// Only the path is kept: query strings and bodies can carry personal data.
+function pathOf(url: string): string | null {
+  try {
+    return new URL(url).pathname.slice(0, MAX_PATH_LENGTH);
+  } catch {
+    return null;
+  }
+}
+
+// An envelope is known by its header line, not its URL, so a `tunnel` route is read too. Only the trace id is kept.
+export function envelopeTraceId(request: Request): string | null {
+  if (request.method() !== 'POST') return null;
+  let head: string;
+  try {
+    const body = request.postDataBuffer();
+    if (!body || body[0] !== 0x7b) return null;
+    head = body.subarray(0, ENVELOPE_HEADER_BYTES).toString('utf8').split('\n', 1)[0] ?? '';
+  } catch {
+    return null;
+  }
+  try {
+    const header = JSON.parse(head) as { trace?: { trace_id?: unknown }; sdk?: unknown; sent_at?: unknown };
+    if (header.sdk === undefined && header.sent_at === undefined) return null;
+    const traceId = header.trace?.trace_id;
+    return typeof traceId === 'string' && TRACE_ID.test(traceId) ? traceId : null;
+  } catch {
+    return null;
+  }
+}
+
+// A server-rendered page's Sentry SDK writes its trace into the HTML; the browser sends no header for a page load.
+export function metaTraceId(html: string): string | null {
+  const match = SENTRY_META.exec(html) ?? SENTRY_META_REVERSED.exec(html);
+  return match ? parseSentryTrace(match[1]) : null;
+}
+
+type RecordingContext = Pick<BrowserContext, 'on' | 'off'>;
+
+export class SentryCallRecorder {
+  private readonly calls: SentryCall[] = [];
+  private readonly pageTraces = new Set<string>();
+  private readonly untraced: UntracedCall[] = [];
+  private readonly byRequest = new WeakMap<Request, SentryCall>();
+  private readonly watched = new Set<RecordingContext>();
+  private readonly pending = new Set<Promise<void>>();
+
+  onRequest = (request: Request): void => {
+    const pageTrace = envelopeTraceId(request);
+    if (pageTrace) {
+      // Keep the newest: the crash that failed the test is usually among the last sent.
+      this.pageTraces.delete(pageTrace);
+      this.pageTraces.add(pageTrace);
+      if (this.pageTraces.size > MAX_PAGE_TRACES) this.pageTraces.delete(this.pageTraces.values().next().value!);
+      return;
+    }
+    const traceId = parseSentryTrace(request.headers()['sentry-trace']);
+    const path = traceId ? pathOf(request.url()) : null;
+    if (!traceId || !path) return;
+    const call: SentryCall = { traceId, method: request.method(), path, status: null };
+    this.recordCall(call);
+    this.byRequest.set(request, call);
+  };
+
+  onResponse = (response: Response): void => {
+    const request = response.request();
+    const call = this.byRequest.get(request);
+    if (call) {
+      call.status = response.status();
+      return;
+    }
+    const status = response.status();
+    if (status < 500 || !UNTRACED_TYPES.has(request.resourceType()) || request.headers()['sentry-trace']) return;
+    const path = pathOf(request.url());
+    if (!path || envelopeTraceId(request)) return;
+    const method = request.method();
+    if (request.resourceType() === 'document') {
+      this.track(this.readPageTrace(response, method, path, status));
+    } else {
+      this.recordUntraced({ method, path, status });
+    }
+  };
+
+  recordCall(call: SentryCall): void {
+    this.calls.push(call);
+    if (this.calls.length > MAX_RECORDED_CALLS) this.calls.shift();
+  }
+
+  recordUntraced(call: UntracedCall): void {
+    this.untraced.push(call);
+    if (this.untraced.length > MAX_UNTRACED) this.untraced.shift();
+  }
+
+  private async readPageTrace(response: Response, method: string, path: string, status: number): Promise<void> {
+    let traceId: string | null = null;
+    try {
+      traceId = metaTraceId((await response.body()).subarray(0, HTML_HEAD_BYTES).toString('utf8'));
+    } catch {
+      // The page closed before its body was read; it still failed with no trace to ask about.
+    }
+    if (traceId) this.recordCall({ traceId, method, path, status });
+    else this.recordUntraced({ method, path, status });
+  }
+
+  private track(work: Promise<void>): void {
+    this.pending.add(work);
+    void work.finally(() => this.pending.delete(work));
+  }
+
+  /** Waits for page bodies still being read, at most SETTLE_MS, so a slow body never holds the test. */
+  async settle(): Promise<void> {
+    if (this.pending.size === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.allSettled([...this.pending]),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, SETTLE_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
+  watch(context: RecordingContext): void {
+    if (this.watched.has(context)) return;
+    context.on('request', this.onRequest);
+    context.on('response', this.onResponse);
+    this.watched.add(context);
+  }
+
+  stop(): void {
+    for (const c of this.watched) {
+      c.off('request', this.onRequest);
+      c.off('response', this.onResponse);
+    }
+    this.watched.clear();
+  }
+
+  note(): SentryNote {
+    const note: SentryNote = {
+      v: 1,
+      calls: [...this.calls],
+      pageTraces: [...this.pageTraces],
+      ...(this.untraced.length > 0 ? { untraced: [...this.untraced] } : {}),
+    };
+    while (note.calls.length > 0 && Buffer.byteLength(JSON.stringify(note)) > MAX_NOTE_BYTES) {
+      note.calls.splice(0, Math.ceil(note.calls.length / 10));
+    }
+    return note;
+  }
+}
+
+export function sentrySearchUrl(org: string, traceIds: string[], sentryUrl?: string): string | null {
+  if (!ORG_SLUG.test(org) || traceIds.length === 0) return null;
+  // The newest ids only: a query of hundreds of ids makes a URL too long to open.
+  const query = encodeURIComponent(`trace:[${traceIds.slice(-MAX_LINK_TRACES).join(',')}]`);
+  if (!sentryUrl) return `https://${org}.sentry.io/issues/?query=${query}&statsPeriod=14d`;
+  let host: URL;
+  try {
+    host = new URL(sentryUrl);
+  } catch {
+    return null;
+  }
+  if (host.protocol !== 'https:' && host.protocol !== 'http:') return null;
+  return `${host.origin}${host.pathname.replace(/\/+$/, '')}/organizations/${org}/issues/?query=${query}&statsPeriod=14d`;
+}
+
+// Path attachment, not body: the reporter uploads only attachments that have a file path.
+export async function attachSentryNote(
+  testInfo: TestInfo,
+  note: SentryNote,
+  sentryOrg?: string,
+  sentryUrl?: string
+): Promise<void> {
+  const path = testInfo.outputPath(SENTRY_NOTE_NAME);
+  await writeFile(path, JSON.stringify(note));
+  await testInfo.attach(SENTRY_NOTE_NAME, { path, contentType: 'application/json' });
+
+  const traceIds = [...new Set([...note.calls.map((c) => c.traceId), ...note.pageTraces])];
+  const link = sentryOrg ? sentrySearchUrl(sentryOrg, traceIds, sentryUrl) : null;
+  if (link) await testInfo.attach('sentry-errors', { body: link, contentType: 'text/uri-list' });
+}
+
+// A worker runs one test at a time, so the worker's browser hands new contexts to the running test's recorder.
+let active: SentryCallRecorder | null = null;
+// Contexts made outside the test's fixtures (persistent, CDP, Electron), watched in every test until they close.
+const optedIn = new Set<BrowserContext>();
+
+// Auto fixture with no browser dependency, so API-only tests launch nothing. Playwright tears auto fixtures
+// down last, after the contexts close, so envelopes the SDK flushes on unload are still recorded.
+export async function recordTest(
+  { sentryOrg, sentryUrl }: { sentryOrg: string | undefined; sentryUrl?: string | undefined },
+  use: () => Promise<void>,
+  testInfo: TestInfo
+): Promise<void> {
+  const recorder = new SentryCallRecorder();
+  active = recorder;
+  for (const context of optedIn) recorder.watch(context);
+  try {
+    await use();
+  } finally {
+    await recorder.settle();
+    active = null;
+    recorder.stop();
+  }
+  if (testInfo.status === testInfo.expectedStatus) return;
+
+  try {
+    await attachSentryNote(testInfo, recorder.note(), sentryOrg, sentryUrl);
+  } catch (error) {
+    // Never fail a test because of the recording.
+    if (isDebugEnabled()) {
+      console.debug(
+        `[playwright-sentry] Sentry note not attached for "${testInfo.title}": ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+}
+
+// Suites often open their own context per user (storageState); browser.newPage goes through newContext too.
+export async function watchNewContexts(
+  { browser }: { browser: Browser },
+  use: (browser: Browser) => Promise<void>
+): Promise<void> {
+  const original = browser.newContext;
+  browser.newContext = async (...args: Parameters<Browser['newContext']>) => {
+    const created = await original.apply(browser, args);
+    active?.watch(created);
+    return created;
+  };
+  try {
+    await use(browser);
+  } finally {
+    browser.newContext = original;
+  }
+}
+
+export async function watchContext(
+  { context }: { context: BrowserContext },
+  use: (context: BrowserContext) => Promise<void>
+): Promise<void> {
+  active?.watch(context);
+  await use(context);
+}
+
+const API_METHODS: Record<string, string | null> = {
+  fetch: null,
+  get: 'GET',
+  post: 'POST',
+  put: 'PUT',
+  patch: 'PATCH',
+  delete: 'DELETE',
+  head: 'HEAD',
+};
+
+type ApiOptions = { headers?: Record<string, string>; method?: string } | undefined;
+
+function resolveUrl(url: string, baseURL?: string): URL | null {
+  try {
+    return new URL(url, baseURL);
+  } catch {
+    return null;
+  }
+}
+
+function isTarget(url: URL, targets: SentryTraceTargets): boolean {
+  return targets.some((t) => (typeof t === 'string' ? url.origin === t || url.href.startsWith(t) : t.test(url.href)));
+}
+
+function ownTraceHeader(headers: Record<string, string> | undefined): string | undefined {
+  const key = headers && Object.keys(headers).find((k) => k.toLowerCase() === 'sentry-trace');
+  return key ? headers[key] : undefined;
+}
+
+/**
+ * Gives each API call to a target a fresh sentry-trace header, so the backend's Sentry error carries the trace id,
+ * and records the call for the running test. A header the test set itself is kept and recorded.
+ */
+export function traceApiRequests(
+  request: APIRequestContext,
+  targets: SentryTraceTargets,
+  baseURL?: string
+): APIRequestContext {
+  return new Proxy(request, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      if (typeof prop !== 'string' || !(prop in API_METHODS)) return value.bind(target);
+      return async (urlOrRequest: string | Request, options: ApiOptions) => {
+        const url = resolveUrl(typeof urlOrRequest === 'string' ? urlOrRequest : urlOrRequest.url(), baseURL);
+        const method = (
+          API_METHODS[prop] ??
+          options?.method ??
+          (typeof urlOrRequest === 'string' ? 'GET' : urlOrRequest.method())
+        ).toUpperCase();
+        const own = ownTraceHeader(options?.headers);
+        let traceId = parseSentryTrace(own);
+        let sent = options;
+        if (!own && url && isTarget(url, targets)) {
+          traceId = randomBytes(16).toString('hex');
+          const header = `${traceId}-${randomBytes(8).toString('hex')}`;
+          sent = { ...options, headers: { ...options?.headers, 'sentry-trace': header } };
+        }
+        const recorder = active;
+        const path = url ? pathOf(url.href) : null;
+        let response: APIResponse;
+        try {
+          response = await (value as (u: unknown, o: unknown) => Promise<APIResponse>).call(target, urlOrRequest, sent);
+        } catch (error) {
+          if (traceId && path) recorder?.recordCall({ traceId, method, path, status: null });
+          throw error;
+        }
+        const status = response.status();
+        if (traceId && path) recorder?.recordCall({ traceId, method, path, status });
+        // A failing call to a host outside the targets is a setup gap the test page can point at.
+        else if (path && status >= 500) recorder?.recordUntraced({ method, path, status });
+        return response;
+      };
+    },
+  });
+}
+
+/**
+ * Records a context the test fixtures don't create (`launchPersistentContext`, `connectOverCDP`, Electron) from now
+ * until it closes, or traces an `APIRequestContext` made with `request.newContext()` (every host unless `targets`).
+ */
+export function recordSentry(context: BrowserContext): BrowserContext;
+export function recordSentry(request: APIRequestContext, options?: { targets?: SentryTraceTargets }): APIRequestContext;
+export function recordSentry(
+  target: BrowserContext | APIRequestContext,
+  options?: { targets?: SentryTraceTargets }
+): BrowserContext | APIRequestContext {
+  if (!('newPage' in target)) return traceApiRequests(target, options?.targets ?? [/^/]);
+  if (!optedIn.has(target)) {
+    optedIn.add(target);
+    target.on('close', () => optedIn.delete(target));
+  }
+  active?.watch(target);
+  return target;
+}
+
+export async function traceRequestFixture(
+  {
+    request,
+    baseURL,
+    sentryTraceTargets,
+  }: { request: APIRequestContext; baseURL: string | undefined; sentryTraceTargets: SentryTraceTargets | undefined },
+  use: (request: APIRequestContext) => Promise<void>
+): Promise<void> {
+  const origin = baseURL ? resolveUrl(baseURL)?.origin : undefined;
+  await use(traceApiRequests(request, sentryTraceTargets ?? (origin ? [origin] : []), baseURL));
+}
+
+type SentryOptions = {
+  /** Your Sentry organization slug. When set, a failed test also gets a link to its Sentry errors in Playwright's own report. */
+  sentryOrg: string | undefined;
+  /** Your self-hosted Sentry's address, for that link. Leave unset on sentry.io. */
+  sentryUrl: string | undefined;
+  /** Where `request` calls get a sentry-trace header. Default: your `baseURL`'s origin. */
+  sentryTraceTargets: SentryTraceTargets | undefined;
+  _testdinoSentry: void;
+};
+
+/**
+ * Playwright's `test`, recording the Sentry trace ids a failed test's pages and API calls used, so the app error
+ * behind the failure can be looked up. Passing tests attach nothing.
+ */
+export const test = base.extend<SentryOptions>({
+  sentryOrg: [undefined, { option: true }],
+  sentryUrl: [undefined, { option: true }],
+  sentryTraceTargets: [undefined, { option: true }],
+  _testdinoSentry: [recordTest, { auto: true }],
+  context: watchContext,
+  request: traceRequestFixture,
+  browser: [watchNewContexts as never, { scope: 'worker' }],
+});
+
+export { expect };
