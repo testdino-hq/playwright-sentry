@@ -1,7 +1,7 @@
 // Runs the end-to-end specs in a real browser and checks what each failed test attached.
 // The specs fail on purpose, so Playwright's own exit code is not the result: this script's is.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -11,12 +11,7 @@ const TRACE_API = '1'.repeat(32);
 const TRACE_PAGE = '2'.repeat(32);
 const TRACE_SSR = '3'.repeat(32);
 
-// Playwright loads a reporter by package name, so link this package into node_modules under its own name.
-// The specs and the reporter then load the built files through the same exports map a user's install would.
-const scope = join(here, '../node_modules/@testdino');
-mkdirSync(scope, { recursive: true });
-if (!existsSync(join(scope, 'playwright-sentry')))
-  symlinkSync(join(here, '..'), join(scope, 'playwright-sentry'), 'dir');
+await import('../scripts/link-self.mjs');
 
 rmSync(join(here, 'test-results'), { recursive: true, force: true });
 const run = spawnSync('npx', ['playwright', 'test', '-c', join(here, 'playwright.config.ts')], {
