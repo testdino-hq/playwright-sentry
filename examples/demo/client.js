@@ -9,9 +9,36 @@ Sentry.init({
   tracePropagationTargets: [/^\//],
 });
 
-document.querySelector('#pay').addEventListener('click', async () => {
-  const response = await fetch('/api/checkout', { method: 'POST' });
-  // The bug: nothing handles a failed payment, so the page never changes and this error goes to Sentry.
-  if (!response.ok) throw new Error('Checkout failed');
-  document.querySelector('#status').textContent = 'Paid';
+const cart = new Map();
+const status = document.querySelector('#status');
+
+function renderCart() {
+  const count = [...cart.values()].reduce((sum, n) => sum + n, 0);
+  document.querySelector('#cart-count').textContent = `${count} ${count === 1 ? 'item' : 'items'} in cart`;
+  document.querySelector('#place-order').disabled = count === 0;
+}
+
+for (const button of document.querySelectorAll('[data-add]')) {
+  button.addEventListener('click', () => {
+    cart.set(button.dataset.add, (cart.get(button.dataset.add) ?? 0) + 1);
+    renderCart();
+  });
+}
+
+document.querySelector('#place-order').addEventListener('click', async () => {
+  status.textContent = 'Placing your order…';
+  const response = await fetch('/api/checkout', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ items: Object.fromEntries(cart), country: document.querySelector('#country').value }),
+  });
+  if (!response.ok) {
+    status.textContent = 'Something went wrong. Please try again.';
+    Sentry.captureException(new Error(`Checkout failed: server answered ${response.status}`));
+    return;
+  }
+  const { orderId } = await response.json();
+  status.textContent = `Order confirmed: ${orderId}`;
 });
+
+renderCart();

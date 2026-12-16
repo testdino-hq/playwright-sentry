@@ -6,12 +6,24 @@ When a test fails, you usually cannot tell from the test alone whether the app b
 
 > Status: version 0.1.0. Not on npm yet.
 
+Playwright tells you what the test saw:
+
+```
+Error: expect(locator).toContainText(expected) failed
+Expected substring: "Order confirmed"
+Received string:    "Something went wrong. Please try again."
+```
+
+This package adds where to look:
+
 ```
 Sentry: 1 failed test recorded
-  ✘ checkout.spec.ts:6 › customer can pay
+  ✘ checkout.spec.ts:17 › a customer in India can place an order
       500  POST /api/checkout
-      Open in Sentry: https://your-org.sentry.io/issues/?query=trace%3A%5B116bb73f…%5D&statsPeriod=14d
+      Open in Sentry: https://your-org.sentry.io/issues/?query=trace%3A%5Be46ef43c…%5D&statsPeriod=14d
 ```
+
+And Sentry has the reason: `TypeError` in `calculateTax`, because the store has no tax rate for India.
 
 ## How it works
 
@@ -144,7 +156,7 @@ The file is capped at 256 KiB, 1,000 calls, 100 page traces and 20 untraced call
 
 ## Try the demo
 
-The repo has a small shop with a real bug, built on the real Sentry browser and Node SDKs. It runs with no Sentry account:
+The repo has a small store with 1 real bug, built on the real Sentry browser and Node SDKs. It is the example above, and it runs with no Sentry account:
 
 ```bash
 git clone https://github.com/testdino-hq/playwright-sentry.git
@@ -154,11 +166,13 @@ npx playwright install chromium
 npm run demo
 ```
 
-The test fails on purpose, and the summary shows the request behind it. To send the errors to your own Sentry project and get a working link:
+1 of its 2 tests fails on purpose, and the summary shows the request behind it. To send the errors to your own Sentry project and get a working link:
 
 ```bash
 SENTRY_DSN="https://...@....ingest.sentry.io/..." SENTRY_ORG="your-org-slug" npm run demo
 ```
+
+See [examples/demo](examples/demo).
 
 ## Limits
 

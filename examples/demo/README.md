@@ -1,0 +1,37 @@
+# Dino Store demo
+
+A small store with 1 real bug, built on the real Sentry browser and Node SDKs.
+
+```bash
+npm run demo        # from the repo root
+```
+
+2 tests run. The order to Germany passes. The order to India fails, and Playwright can only tell you this:
+
+```
+Expected substring: "Order confirmed"
+Received string:    "Something went wrong. Please try again."
+```
+
+The network log adds a `500 Internal Server Error` with no detail. The reason is in Sentry: the store ships to India, but `tax.mjs` has no tax rate for it, so `calculateTax` throws.
+
+The recorder ties the failed test to that error by trace id:
+
+```
+Sentry: 1 failed test recorded
+  ✘ checkout.spec.ts:17 › a customer in India can place an order
+      500  POST /api/checkout
+      Open in Sentry: https://your-org.sentry.io/issues/?query=trace%3A%5B…%5D
+```
+
+## With your own Sentry project
+
+```bash
+SENTRY_DSN="https://...@....ingest.sentry.io/..." SENTRY_ORG="your-org-slug" npm run demo
+```
+
+Open the link. Sentry shows 2 errors for that trace: the frontend's `Checkout failed: server answered 500`, and the cause, a `TypeError` in `calculateTax`.
+
+Without `SENTRY_DSN`, the errors go to a stand-in inside the demo server, so nothing leaves your machine.
+
+The TestDino name and logo are trademarks of TestDino and are not covered by this repository's MIT license.

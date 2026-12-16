@@ -31,7 +31,13 @@ let note = null;
 let link = null;
 try {
   const report = JSON.parse(readFileSync(join(demo, 'test-results/report.json'), 'utf8'));
-  const result = report.suites[0].specs[0].tests[0].results.at(-1);
+  const specs = report.suites.flatMap((s) => s.specs);
+  const passing = specs.find((s) => s.title.includes('Germany')).tests[0].results.at(-1);
+  check(
+    'the order that works passed and attached nothing',
+    passing.status === 'passed' && passing.attachments.length === 0
+  );
+  const result = specs.find((s) => s.title.includes('India')).tests[0].results.at(-1);
   const attachment = (name) => result.attachments.find((a) => a.name === name);
   note = JSON.parse(readFileSync(attachment('testdino-sentry.json').path, 'utf8'));
   link = Buffer.from(attachment('sentry-errors').body, 'base64').toString('utf8');
@@ -45,13 +51,22 @@ const events = existsSync(log)
       .filter(Boolean)
       .map((l) => JSON.parse(l))
   : [];
-const backend = events.find((e) => e.message === 'Payment provider timed out');
-const frontend = events.find((e) => e.message === 'Checkout failed');
+const backend = events.find((e) => e.platform === 'node');
+const frontend = events.find((e) => e.platform === 'javascript');
 const call = note?.calls.find((c) => c.path === '/api/checkout');
 const recorded = new Set([...(note?.calls ?? []).map((c) => c.traceId), ...(note?.pageTraces ?? [])]);
 
-check('the Node SDK sent the backend error', Boolean(backend), JSON.stringify(events));
-check('the browser SDK sent the frontend error', Boolean(frontend), JSON.stringify(events));
+check(
+  'the Node SDK sent the real cause',
+  backend?.type === 'TypeError' && backend?.function === 'calculateTax',
+  JSON.stringify(events)
+);
+check(
+  'the browser SDK sent the symptom',
+  frontend?.message === 'Checkout failed: server answered 500',
+  JSON.stringify(events)
+);
+check('only the failing order produced errors', events.length === 2, JSON.stringify(events));
 check('the failed call was recorded', call?.method === 'POST' && call?.status === 500, JSON.stringify(note));
 check(
   "the recorded call's trace id is the one on the backend error",
