@@ -7,6 +7,7 @@ export default defineConfig({
   outputDir: './test-results',
   workers: 1,
   retries: 0,
+  timeout: 15_000,
   reporter: [['json', { outputFile: './test-results/report.json' }], ['@testdino/playwright-sentry/reporter']],
   use: {
     baseURL: `http://127.0.0.1:${port}`,

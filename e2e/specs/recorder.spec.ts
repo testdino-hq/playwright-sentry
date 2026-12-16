@@ -1,13 +1,18 @@
 // These tests fail on purpose: the recorder only writes for a failed test. e2e/run.mjs checks what each one attached.
+import type { Page } from '@playwright/test';
 import { test, expect } from '@testdino/playwright-sentry';
 
 const fail = () => expect('the app', 'intended failure').toBe('working');
 
+// Start waiting before the page loads: a response that lands before the wait is registered is never seen.
+function responses(page: Page, ...parts: string[]): Promise<unknown> {
+  return Promise.all(parts.map((part) => page.waitForResponse((r) => r.url().includes(part))));
+}
+
 test('browser: traced 500, page trace and untraced 502', async ({ page }) => {
+  const seen = responses(page, '/api/cart', '/api/untraced', '/monitoring');
   await page.goto('/');
-  await page.waitForResponse((r) => r.url().includes('/api/cart'));
-  await page.waitForResponse((r) => r.url().includes('/api/untraced'));
-  await page.waitForResponse((r) => r.url().includes('/monitoring'));
+  await seen;
   fail();
 });
 
@@ -20,8 +25,9 @@ test('browser: server-rendered error page', async ({ page }) => {
 test('browser: a context the test opens itself', async ({ browser }) => {
   const context = await browser.newContext();
   const page = await context.newPage();
+  const seen = responses(page, '/api/cart', '/api/untraced', '/monitoring');
   await page.goto('/');
-  await page.waitForResponse((r) => r.url().includes('/api/cart'));
+  await seen;
   await context.close();
   fail();
 });
@@ -35,13 +41,15 @@ test('api: request fixture adds a trace header', async ({ request }) => {
 });
 
 test('passing test attaches nothing', async ({ page }) => {
+  const seen = responses(page, '/api/cart');
   await page.goto('/');
-  await page.waitForResponse((r) => r.url().includes('/api/cart'));
+  await seen;
   await expect(page.locator('h1')).toHaveText('shop');
 });
 
 test('healthy page: traced call that succeeded', async ({ page }) => {
+  const seen = responses(page, '/api/ok');
   await page.goto('/healthy');
-  await page.waitForResponse((r) => r.url().includes('/api/ok'));
+  await seen;
   fail();
 });
