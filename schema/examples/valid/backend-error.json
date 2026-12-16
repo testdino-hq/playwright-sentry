@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "calls": [
+    { "traceId": "cacb49bcc1564b0ea79085ce83ec6e93", "method": "POST", "path": "/api/checkout", "status": 500 },
+    { "traceId": "cacb49bcc1564b0ea79085ce83ec6e93", "method": "GET", "path": "/api/cart", "status": 200 }
+  ],
+  "pageTraces": ["5f0e1c2d3b4a59687766554433221100"]
+}

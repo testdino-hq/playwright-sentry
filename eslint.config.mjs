@@ -15,8 +15,7 @@ export default tseslint.config(
       '*.config.mjs',
       'bin/',
       'examples/**',
-      'docs/**',
-      'packages/**',
+      'e2e/test-results/**',
     ],
   },
   {
@@ -29,6 +28,12 @@ export default tseslint.config(
           varsIgnorePattern: '^_',
         },
       ],
+    },
+  },
+  {
+    files: ['**/*.mjs'],
+    languageOptions: {
+      globals: { console: 'readonly', process: 'readonly', Buffer: 'readonly', URL: 'readonly' },
     },
   },
   {

@@ -1,0 +1,1 @@
+{ "v": 1, "calls": [{ "traceId": "NOT-A-TRACE", "method": "GET", "path": "/a", "status": 500 }] }
