@@ -17,7 +17,13 @@ const dsn = process.env.SENTRY_DSN || `http://demo@127.0.0.1:${port}/1`;
 const standInLog = process.env.SENTRY_STANDIN_LOG;
 const environment = process.env.SENTRY_ENVIRONMENT || 'playwright-sentry-demo';
 
-Sentry.init({ dsn: process.env.SENTRY_DSN_SERVER || dsn, environment, tracesSampleRate: 1.0 });
+Sentry.init({
+  dsn: process.env.SENTRY_DSN_SERVER || dsn,
+  environment,
+  tracesSampleRate: 1.0,
+  // Report file paths relative to this folder, not the path on the machine that ran the demo.
+  integrations: [Sentry.rewriteFramesIntegration({ root: here })],
+});
 
 const PRODUCTS = [
   { id: 'mug', name: 'Test Runner Mug', price: 14 },
