@@ -2,6 +2,7 @@
 //
 // With SENTRY_DSN set, errors go to your Sentry project. Without it, they go to a stand-in for
 // Sentry's ingest that this server hosts itself, so the demo runs with no account.
+// Set SENTRY_DSN_SERVER too if your backend reports to a different project than your frontend.
 import { appendFileSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, join } from 'node:path';
@@ -14,8 +15,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 4572);
 const dsn = process.env.SENTRY_DSN || `http://demo@127.0.0.1:${port}/1`;
 const standInLog = process.env.SENTRY_STANDIN_LOG;
+const environment = process.env.SENTRY_ENVIRONMENT || 'playwright-sentry-demo';
 
-Sentry.init({ dsn, tracesSampleRate: 1.0 });
+Sentry.init({ dsn: process.env.SENTRY_DSN_SERVER || dsn, environment, tracesSampleRate: 1.0 });
 
 const PRODUCTS = [
   { id: 'mug', name: 'Test Runner Mug', price: 14 },
@@ -82,7 +84,7 @@ const page = `<!doctype html>
       </div>
       <p id="status" data-testid="status" role="status"></p>
     </main>
-    <script>window.__SENTRY_DSN__ = ${JSON.stringify(dsn)};</script>
+    <script>window.__SENTRY_DSN__ = ${JSON.stringify(dsn)}; window.__SENTRY_ENVIRONMENT__ = ${JSON.stringify(environment)};</script>
     <script src="/client.js"></script>
   </body>
 </html>`;

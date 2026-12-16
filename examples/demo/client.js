@@ -2,6 +2,7 @@ import * as Sentry from '@sentry/browser';
 
 Sentry.init({
   dsn: window.__SENTRY_DSN__,
+  environment: window.__SENTRY_ENVIRONMENT__,
   integrations: [Sentry.browserTracingIntegration()],
   // A low rate is enough: the trace id is sent on requests whether or not the trace is sampled.
   tracesSampleRate: 1.0,

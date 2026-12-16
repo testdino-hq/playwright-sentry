@@ -1,12 +1,22 @@
 # playwright-sentry
 
-A Playwright fixture that ties a failed test to the errors your app reported to Sentry while it ran.
+Your Playwright test failed.
 
-When a test fails, you usually cannot tell from the test alone whether the app broke or the test did. If your app already uses Sentry, the answer is often sitting there. This package writes down the Sentry trace ids the failed test touched and gives you a link that opens Sentry filtered to exactly those requests.
+Did the app break, or did the test?
+
+Playwright cannot tell you. It only sees the page.
+
+If your app uses Sentry, the real reason is usually already there. This fixture connects the two.
+
+When a test fails, it saves the Sentry trace ids that test touched. Then it gives you a link that opens Sentry on exactly those errors.
 
 > Status: version 0.1.0. Not on npm yet.
 
-Playwright tells you what the test saw:
+## An example
+
+A customer in India tries to place an order, and the test fails.
+
+**Playwright tells you what it saw:**
 
 ```
 Error: expect(locator).toContainText(expected) failed
@@ -14,16 +24,27 @@ Expected substring: "Order confirmed"
 Received string:    "Something went wrong. Please try again."
 ```
 
-This package adds where to look:
+That is true, and it does not help. The page showed an error. Why?
+
+**This package tells you where to look:**
 
 ```
 Sentry: 1 failed test recorded
   ✘ checkout.spec.ts:17 › a customer in India can place an order
       500  POST /api/checkout
-      Open in Sentry: https://your-org.sentry.io/issues/?query=trace%3A%5Be46ef43c…%5D&statsPeriod=14d
+      Open in Sentry: https://your-org.sentry.io/issues/?query=trace%3A%5B138dced1…%5D
 ```
 
-And Sentry has the reason: `TypeError` in `calculateTax`, because the store has no tax rate for India.
+**Sentry has the reason:**
+
+```
+TypeError: Cannot destructure property 'rate' of 'TAX_RATES[country]' as it is undefined.
+  at calculateTax (tax.mjs:7)
+```
+
+The store ships to India, but nobody added a tax rate for it.
+
+The test was right. The app was broken.
 
 ## How it works
 
