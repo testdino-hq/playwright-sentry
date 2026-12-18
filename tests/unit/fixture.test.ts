@@ -638,6 +638,17 @@ describe('API requests', () => {
     ]);
   });
 
+  // Bug caught: a browser Request handed to fetch() lost its own sentry-trace header to a new one.
+  it('keeps the sentry-trace header of a Request passed to fetch', async () => {
+    const { api, sent } = fakeApi();
+    const note = await inTest(async () => {
+      const request = traceApiRequests(api, ['https://shop.example.com']);
+      await request.fetch(fakeRequest('https://shop.example.com/api/cart', { 'sentry-trace': HEADER }, 'POST'));
+    });
+    expect(sent[0]?.options?.headers?.['sentry-trace']).toBeUndefined();
+    expect(note!.calls).toEqual([{ traceId: TRACE, method: 'POST', path: '/api/cart', status: 500 }]);
+  });
+
   it('passes other members through, bound to the real context', async () => {
     const { api } = fakeApi();
     await traceApiRequests(api, []).dispose();

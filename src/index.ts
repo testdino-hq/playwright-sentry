@@ -385,7 +385,10 @@ export function traceApiRequests(
           options?.method ??
           (typeof urlOrRequest === 'string' ? 'GET' : urlOrRequest.method())
         ).toUpperCase();
-        const own = ownTraceHeader(options?.headers);
+        // A Request passed to fetch() sends its own headers too, so a trace header it carries is the test's own.
+        const own =
+          ownTraceHeader(options?.headers) ??
+          (typeof urlOrRequest === 'string' ? undefined : urlOrRequest.headers()['sentry-trace']);
         let traceId = parseSentryTrace(own);
         let sent = options;
         if (!own && url && isTarget(url, targets)) {
