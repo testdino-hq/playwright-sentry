@@ -34,7 +34,7 @@
       "items": { "$ref": "#/$defs/traceId" }
     },
     "untraced": {
-      "description": "Calls that failed with a server error and carried no sentry-trace header. Sentry cannot be asked about these, so they point to a setup gap. Newest 20.",
+      "description": "Calls that failed with a server error and carried no valid sentry-trace header. Sentry cannot be asked about these, so they point to a setup gap. Newest 20.",
       "type": "array",
       "maxItems": 20,
       "items": {

@@ -86,7 +86,7 @@ export function formatSummary(tests: RecordedTest[]): string {
     const lines = [...untraced.values()];
     out.push(
       '',
-      '  Setup gap: these calls failed with a server error but carried no sentry-trace header,',
+      '  Setup gap: these calls failed with a server error but carried no valid sentry-trace header,',
       '  so Sentry cannot be asked about them:'
     );
     for (const l of lines.slice(0, MAX_LISTED)) out.push(`      ${l}`);

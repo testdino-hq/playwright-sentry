@@ -444,6 +444,16 @@ describe('untraced calls', () => {
     expect(r.note().untraced).toEqual([{ method: 'GET', path: '/api/orders', status: 502 }]);
   });
 
+  // Bug caught: a 5xx with a sentry-trace header that didn't parse was neither recorded nor listed as a setup gap.
+  it('lists a 5xx whose sentry-trace header does not parse as untraced', () => {
+    const r = new SentryCallRecorder();
+    const req = fakeRequest('https://api.example.com/api/orders', { 'sentry-trace': 'undefined' });
+    r.onRequest(req);
+    r.onResponse(fakeResponse(req, 500));
+    expect(r.note().calls).toEqual([]);
+    expect(r.note().untraced).toEqual([{ method: 'GET', path: '/api/orders', status: 500 }]);
+  });
+
   it('skips 4xx, static assets, and a failing Sentry envelope POST', () => {
     const r = new SentryCallRecorder();
     const notFound = fakeRequest('https://api.other.com/api/orders', {});

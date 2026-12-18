@@ -45,7 +45,7 @@ export interface SentryCall {
   status: number | null;
 }
 
-// A 5xx call that carried no sentry-trace header: Sentry can't be asked about it, so it shows a setup gap.
+// A 5xx call that carried no valid sentry-trace header: Sentry can't be asked about it, so it shows a setup gap.
 export interface UntracedCall {
   method: string;
   path: string;
@@ -138,7 +138,13 @@ export class SentryCallRecorder {
       return;
     }
     const status = response.status();
-    if (status < 500 || !UNTRACED_TYPES.has(request.resourceType()) || request.headers()['sentry-trace']) return;
+    // A header that doesn't parse gives Sentry nothing to search for, the same as no header.
+    if (
+      status < 500 ||
+      !UNTRACED_TYPES.has(request.resourceType()) ||
+      parseSentryTrace(request.headers()['sentry-trace'])
+    )
+      return;
     const path = pathOf(request.url());
     if (!path || envelopeTraceId(request)) return;
     const method = request.method();

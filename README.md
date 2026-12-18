@@ -140,7 +140,7 @@ If your API is on another domain, 2 more settings are needed:
 If these are missing, the reporter tells you. It lists each call that failed with a server error and carried no trace header:
 
 ```
-  Setup gap: these calls failed with a server error but carried no sentry-trace header,
+  Setup gap: these calls failed with a server error but carried no valid sentry-trace header,
   so Sentry cannot be asked about them:
       502  GET /api/orders
 ```

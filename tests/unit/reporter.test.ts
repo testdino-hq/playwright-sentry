@@ -72,9 +72,9 @@ describe('formatSummary', () => {
   });
 
   // Bug caught: every untraced call got the tracePropagationTargets advice, wrong for a page load and harmful for a third-party host.
-  it('gives the right setup advice for a page load and for another company\'s service', () => {
+  it("gives the right setup advice for a page load and for another company's service", () => {
     const text = formatSummary([{ title: 't', note: note({ untraced: [{ method: 'GET', path: '/', status: 500 }] }) }]);
-    expect(text).toContain('A page load: make sure your server\'s Sentry SDK writes the sentry-trace meta tag');
+    expect(text).toContain("A page load: make sure your server's Sentry SDK writes the sentry-trace meta tag");
     expect(text).toContain("Another company's service: nothing to fix");
     expect(text).not.toContain('Set sentryOrg');
   });
@@ -183,7 +183,10 @@ describe('SentryReporter', () => {
   // Bug caught: a test that failed and then passed on retry was counted and marked as failed.
   it('labels a test that passed on retry as flaky, not failed', async () => {
     const path = join(dir, 'flaky.json');
-    await writeFile(path, JSON.stringify(note({ calls: [{ traceId: T1, method: 'GET', path: '/api/cart', status: 503 }] })));
+    await writeFile(
+      path,
+      JSON.stringify(note({ calls: [{ traceId: T1, method: 'GET', path: '/api/cart', status: 503 }] }))
+    );
     const reporter = new SentryReporter();
     begin(reporter);
     const tc = testCase('1', 'sometimes fails', 'flaky');

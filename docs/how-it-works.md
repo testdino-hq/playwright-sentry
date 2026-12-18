@@ -18,7 +18,7 @@ flowchart LR
     P -- "API call with a<br/>sentry-trace header" --> C1["calls: trace id,<br/>method, path, status"]
     P -- "Upload from the Sentry SDK<br/>(envelope, tunnel routes too)" --> C2["pageTraces: trace id"]
     P -- "Page that failed on the server,<br/>read from its sentry-trace meta tag" --> C1
-    P -- "Server error with<br/>no sentry-trace header" --> C3["untraced: method,<br/>path, status"]
+    P -- "Server error with no<br/>valid sentry-trace header" --> C3["untraced: method,<br/>path, status"]
     R -- "The fixture adds a fresh<br/>sentry-trace header" --> C1
 
     C1 --> N["testdino-sentry.json<br/>attached to the failed test"]
