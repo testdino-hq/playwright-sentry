@@ -69,6 +69,13 @@ describe('formatSummary', () => {
     expect(text.match(/502 {2}GET \/api\/orders/g)).toHaveLength(1);
     expect(text).toContain('tracePropagationTargets');
     expect(text).toContain('No request carried a Sentry trace (see the setup gap below).');
+  });
+
+  // Bug caught: every untraced call got the tracePropagationTargets advice, wrong for a page load and harmful for a third-party host.
+  it('gives the right setup advice for a page load and for another company\'s service', () => {
+    const text = formatSummary([{ title: 't', note: note({ untraced: [{ method: 'GET', path: '/', status: 500 }] }) }]);
+    expect(text).toContain('A page load: make sure your server\'s Sentry SDK writes the sentry-trace meta tag');
+    expect(text).toContain("Another company's service: nothing to fix");
     expect(text).not.toContain('Set sentryOrg');
   });
 

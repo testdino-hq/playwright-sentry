@@ -81,9 +81,14 @@ export function formatSummary(tests: RecordedTest[]): string {
     );
     for (const l of lines.slice(0, MAX_LISTED)) out.push(`      ${l}`);
     out.push(...more(lines.length).map((m) => `      ${m}`));
+    // The note holds no host or request type, so the advice covers each kind of call the list can hold.
     out.push(
-      '  Fix: add the API address to tracePropagationTargets in your Sentry browser SDK, and allow the',
-      '  sentry-trace and baggage headers in its CORS settings. For API tests, add the host to sentryTraceTargets.'
+      '  To fix, depending on the call:',
+      "  - Your app's own API: add its address to tracePropagationTargets in your Sentry browser SDK,",
+      '    and allow the sentry-trace and baggage headers in its CORS settings.',
+      "  - A page load: make sure your server's Sentry SDK writes the sentry-trace meta tag into the page.",
+      '  - A call from an API test: add its host to sentryTraceTargets.',
+      "  - Another company's service: nothing to fix. Don't send Sentry headers to hosts you don't own."
     );
   }
   if (anyTrace && !anyLink) {
