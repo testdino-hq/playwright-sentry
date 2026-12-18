@@ -614,17 +614,23 @@ describe('API requests', () => {
     expect(sent.map((s) => parseSentryTrace(s.options?.headers?.['sentry-trace']) !== null)).toEqual([true, true]);
   });
 
-  // Bug caught: a string target was a plain prefix, so it also matched a longer host name or another port.
+  // Bug caught: a string target was a plain prefix, so it also matched a longer host name.
   it('matches a string target on whole URL parts only', async () => {
     const { api, sent } = fakeApi(200);
-    const request = traceApiRequests(api, ['https://api.example.com', 'https://shop.example.com/v1']);
+    const request = traceApiRequests(api, [
+      'https://api.example.com',
+      'https://shop.example.com/v1',
+      'http://localhost',
+    ]);
     for (const url of [
       'https://api.example.com/orders',
       'https://api.example.com',
       'https://shop.example.com/v1/cart',
       'https://api.example.com.evil.net/orders',
-      'https://api.example.com:8443/orders',
       'https://shop.example.com/v10/cart',
+      'https://api.example.com:8443/orders',
+      'http://localhost:3000/api/x',
+      'http://localhost.evil.net/api/x',
     ]) {
       await request.get(url);
     }
@@ -634,6 +640,8 @@ describe('API requests', () => {
       true,
       false,
       false,
+      true,
+      true,
       false,
     ]);
   });

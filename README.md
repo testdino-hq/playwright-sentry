@@ -153,7 +153,7 @@ Calls made with Playwright's `request` fixture get their own `sentry-trace` head
 test.use({ sentryTraceTargets: ['https://api.example.com', /\.internal\.example\.com/] });
 ```
 
-A string matches a URL that starts with it and continues with `/`, `?`, `#` or nothing, so `https://api.example.com` does not match `https://api.example.com.evil.net` or another port. A pattern is tested against the full URL.
+A string matches a URL that starts with it and continues with `/`, `?`, `#`, `:` or nothing, so `https://api.example.com` does not match `https://api.example.com.evil.net`. A string with no port, like `http://localhost`, matches every port. A pattern is tested against the full URL.
 
 A test that never opens a page does not launch a browser.
 

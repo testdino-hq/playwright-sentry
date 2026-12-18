@@ -347,10 +347,10 @@ function resolveUrl(url: string, baseURL?: string): URL | null {
   }
 }
 
-// A string matches whole URL parts only, so https://api.example.com never matches api.example.com.evil.net or another port.
+// A string matches whole URL parts only, so https://api.example.com never matches api.example.com.evil.net; with no port it matches any port.
 function matchesPrefix(href: string, prefix: string): boolean {
   if (!href.startsWith(prefix)) return false;
-  return prefix.endsWith('/') || href.length === prefix.length || '/?#'.includes(href[prefix.length]!);
+  return prefix.endsWith('/') || href.length === prefix.length || '/?#:'.includes(href[prefix.length]!);
 }
 
 function isTarget(url: URL, targets: SentryTraceTargets): boolean {
