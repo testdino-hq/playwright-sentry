@@ -120,6 +120,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   );
 }
 
+// 3b. A page made in beforeAll, outside any test, and used by a test.
+{
+  const r = get('browser: a page shared from beforeAll');
+  check(
+    'shared page: traced call recorded',
+    r.note?.calls?.some((c) => c.traceId === TRACE_API && c.path === '/api/cart' && c.status === 500),
+    r.raw
+  );
+}
+
 // 4. An API test: the fixture adds the header, and records the id it sent.
 {
   const r = get('api: request fixture adds a trace header');
@@ -153,7 +163,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 }
 
 // 7. The terminal summary.
-check('summary: counts the failed tests', output.includes('Sentry: 5 failed tests recorded'), 'missing count line');
+check('summary: counts the failed tests', output.includes('Sentry: 6 failed tests recorded'), 'missing count line');
 check(
   'summary: names a test by file, line and title',
   /✘ recorder\.spec\.ts:\d+ › browser: traced 500, page trace and untraced 502/.test(output)
@@ -170,7 +180,7 @@ check(
 );
 check(
   'summary: passing test is not listed',
-  !output.slice(output.indexOf('Sentry: 5 failed')).includes('passing test attaches nothing')
+  !output.slice(output.indexOf('Sentry: 6 failed')).includes('passing test attaches nothing')
 );
 
 if (failures.length > 0) {

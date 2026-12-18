@@ -250,8 +250,14 @@ export async function attachSentryNote(
 
 // A worker runs one test at a time, so the worker's browser hands new contexts to the running test's recorder.
 let active: SentryCallRecorder | null = null;
-// Contexts made outside the test's fixtures (persistent, CDP, Electron), watched in every test until they close.
+// Contexts made outside a running test (beforeAll, worker fixtures, persistent, CDP, Electron), watched in every test until they close.
 const optedIn = new Set<BrowserContext>();
+
+function optIn(context: BrowserContext): void {
+  if (optedIn.has(context)) return;
+  optedIn.add(context);
+  context.on('close', () => optedIn.delete(context));
+}
 
 // Auto fixture with no browser dependency, so API-only tests launch nothing. Playwright tears auto fixtures
 // down last, after the contexts close, so envelopes the SDK flushes on unload are still recorded.
@@ -292,7 +298,9 @@ export async function watchNewContexts(
   const original = browser.newContext;
   browser.newContext = async (...args: Parameters<Browser['newContext']>) => {
     const created = await original.apply(browser, args);
-    active?.watch(created);
+    // A page shared from beforeAll is made while no test runs; every test that uses it must still be recorded.
+    if (active) active.watch(created);
+    else optIn(created);
     return created;
   };
   try {
@@ -398,10 +406,7 @@ export function recordSentry(
   options?: { targets?: SentryTraceTargets }
 ): BrowserContext | APIRequestContext {
   if (!('newPage' in target)) return traceApiRequests(target, options?.targets ?? [/^/]);
-  if (!optedIn.has(target)) {
-    optedIn.add(target);
-    target.on('close', () => optedIn.delete(target));
-  }
+  optIn(target);
   active?.watch(target);
   return target;
 }

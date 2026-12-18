@@ -155,7 +155,7 @@ A test that never opens a page does not launch a browser.
 
 ## Contexts the test does not create
 
-Pages in contexts opened with `browser.newContext()` are recorded. Wrap a `launchPersistentContext`, `connectOverCDP` or Electron context, or a `request.newContext()`, with `recordSentry`:
+Pages opened with `browser.newContext()` or `browser.newPage()` are recorded, including a page shared from `beforeAll`. Wrap a `launchPersistentContext`, `connectOverCDP` or Electron context, or a `request.newContext()`, with `recordSentry`:
 
 ```ts
 import { recordSentry } from '@testdino/playwright-sentry';

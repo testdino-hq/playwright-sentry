@@ -331,6 +331,27 @@ describe('recordTest', () => {
     expect((await noteOf()).calls).toEqual([{ traceId: TRACE, method: 'POST', path: '/api/orders', status: 500 }]);
   });
 
+  // Bug caught: a page shared from beforeAll was made while no test ran, so no test using it recorded anything.
+  it('records a context made outside a test, in every test, until it closes', async () => {
+    const shared = new FakeContext();
+    const browser = { newContext: vi.fn().mockResolvedValue(shared) };
+    await watchNewContexts({ browser: browser as never }, async (b) => {
+      await b.newContext();
+      const useShared = () => {
+        const req = fakeRequest('https://api.example.com/api/orders', { 'sentry-trace': HEADER }, 'POST');
+        shared.emit('request', req);
+        shared.emit('response', fakeResponse(req, 500));
+      };
+      await recordTest({ sentryOrg: undefined }, async () => useShared(), fakeTestInfo('failed'));
+      expect((await noteOf()).calls).toEqual([{ traceId: TRACE, method: 'POST', path: '/api/orders', status: 500 }]);
+
+      shared.emit('close', undefined);
+      attach.mockClear();
+      await recordTest({ sentryOrg: undefined }, async () => useShared(), fakeTestInfo('failed'));
+      expect((await noteOf()).calls).toEqual([]);
+    });
+  });
+
   // Bug caught: a context that outlives the test kept feeding a finished test's recorder.
   it('stops listening when the test ends', async () => {
     const context = new FakeContext();
