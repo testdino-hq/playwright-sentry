@@ -201,7 +201,7 @@ See [examples/demo](examples/demo).
 - Sentry can take a little while to show a new error, so a link opened right after a run may be empty at first.
 - An error your app's SDK filters out (`ignoreErrors`, `beforeSend`, `sampleRate`) never reaches Sentry, so the link will not show it.
 - WebSocket messages carry no trace header.
-- The link searches the newest 20 trace ids over the last 14 days.
+- The link searches up to 20 trace ids over the last 14 days: those of the calls that failed first, then the newest others.
 - Tested with Chromium, Playwright 1.66 and Sentry SDK 11.27. Firefox and WebKit are not tested yet.
 
 ## Using it with TestDino

@@ -243,7 +243,10 @@ export async function attachSentryNote(
   await writeFile(path, JSON.stringify(note));
   await testInfo.attach(SENTRY_NOTE_NAME, { path, contentType: 'application/json' });
 
-  const traceIds = [...new Set([...note.calls.map((c) => c.traceId), ...note.pageTraces])];
+  // The link keeps only the newest ids, so failed calls' ids go last and are never the ones cut.
+  const failed = new Set(note.calls.filter((c) => c.status === null || c.status >= 500).map((c) => c.traceId));
+  const others = [...note.calls.map((c) => c.traceId), ...note.pageTraces].filter((id) => !failed.has(id));
+  const traceIds = [...new Set(others), ...failed];
   const link = sentryOrg ? sentrySearchUrl(sentryOrg, traceIds, sentryUrl) : null;
   if (link) await testInfo.attach('sentry-errors', { body: link, contentType: 'text/uri-list' });
 }

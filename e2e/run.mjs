@@ -92,9 +92,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     r.raw
   );
   check(
-    'browser: link searches both traces in the right org',
+    'browser: link searches both traces in the right org, the failed call last',
     r.link ===
-      `https://acme.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE_API},${TRACE_PAGE}]`)}&statsPeriod=14d`,
+      `https://acme.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE_PAGE},${TRACE_API}]`)}&statsPeriod=14d`,
     r.link
   );
 }

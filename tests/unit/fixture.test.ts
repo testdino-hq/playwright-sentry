@@ -11,6 +11,7 @@ import {
   SENTRY_NOTE_NAME,
   MAX_UNTRACED,
   SentryCallRecorder,
+  attachSentryNote,
   envelopeTraceId,
   metaTraceId,
   recordSentry,
@@ -406,6 +407,25 @@ describe('recordTest', () => {
       fakeTestInfo('failed')
     );
     expect((await noteOf()).calls).toEqual([{ traceId: TRACE, method: 'GET', path: '/orders', status: 500 }]);
+  });
+
+  // Bug caught: 20+ later calls with their own trace ids pushed the failed call's id out of the link.
+  it('keeps the failed call in the link when later calls would push it out', async () => {
+    const failedId = 'f'.repeat(32);
+    const later = Array.from({ length: 25 }, (_, i) => ({
+      traceId: i.toString(16).padStart(32, '0'),
+      method: 'DELETE',
+      path: `/api/cleanup/${i}`,
+      status: 204,
+    }));
+    const note: SentryNote = {
+      v: 1,
+      calls: [{ traceId: failedId, method: 'POST', path: '/api/checkout', status: 500 }, ...later],
+      pageTraces: [],
+    };
+    await attachSentryNote(fakeTestInfo('failed'), note, 'acme');
+    const [, { body }] = attach.mock.calls.find(([name]) => name === 'sentry-errors') as [string, { body: string }];
+    expect(decodeURIComponent(body)).toContain(failedId);
   });
 
   it('never fails the test when attaching throws', async () => {
