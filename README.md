@@ -177,6 +177,8 @@ const api = recordSentry(await request.newContext(), { targets: ['https://api.ex
 | URL path, cut to 512 characters | Headers and cookies          |
 | Status code                     | The Sentry events themselves |
 
+The query string is dropped, but the path is kept as it is. If your app puts an email or a token in the path itself, like `/reset/<token>`, that path is recorded.
+
 The file is capped at 256 KiB, 1,000 calls, 100 page traces and 20 untraced calls, keeping the newest. Its format is a small, versioned JSON document: see the [schema](schema/testdino-sentry.v1.schema.json) and the [examples](schema/examples).
 
 ## Try the demo
