@@ -13,12 +13,19 @@ export interface RecordedTest {
   title: string;
   note: SentryNote | null;
   link?: string;
+  /** Failed, then passed on a retry. */
+  flaky?: boolean;
 }
 
 interface Pending {
+  test: TestCase;
   title: string;
   notePath: string;
   link?: string;
+}
+
+function count(n: number, word: string): string {
+  return `${n} ${word} ${n === 1 ? 'test' : 'tests'}`;
 }
 
 function line(status: number | null, method: string, path: string): string {
@@ -35,13 +42,16 @@ function more(total: number): string[] {
  */
 export function formatSummary(tests: RecordedTest[]): string {
   if (tests.length === 0) return '';
-  const out: string[] = ['', `Sentry: ${tests.length} failed ${tests.length === 1 ? 'test' : 'tests'} recorded`];
+  const flaky = tests.filter((t) => t.flaky).length;
+  const failed = tests.length - flaky;
+  const counts = [failed > 0 ? count(failed, 'failed') : '', flaky > 0 ? count(flaky, 'flaky') : ''].filter(Boolean);
+  const out: string[] = ['', `Sentry: ${counts.join(' and ')} recorded`];
   const untraced = new Map<string, string>();
   let anyLink = false;
   let anyTrace = false;
 
   for (const t of tests) {
-    out.push(`  ✘ ${t.title}`);
+    out.push(t.flaky ? `  ~ ${t.title} (flaky: passed on retry)` : `  ✘ ${t.title}`);
     if (!t.note) {
       out.push('      The recording could not be read.');
       continue;
@@ -113,7 +123,7 @@ export default class SentryReporter implements Reporter {
   onTestEnd(test: TestCase, result: TestResult): void {
     const note = result.attachments.find((a) => a.name === NOTE_ATTACHMENT && a.path);
     if (!note?.path) {
-      // A retry that passed makes the test flaky, not failed; keep the failed attempt's recording.
+      // A retry that passed makes the test flaky: keep the failed attempt's recording, and onEnd labels it flaky.
       return;
     }
     const link = result.attachments.find((a) => a.name === LINK_ATTACHMENT)?.body?.toString('utf8');
@@ -122,7 +132,7 @@ export default class SentryReporter implements Reporter {
       : test.location.file;
     const title = `${file}:${test.location.line} › ${test.titlePath().slice(3).join(' › ')}`;
     // The last failed attempt wins: it is the one the run's result rests on.
-    this.pending.set(test.id, { title, notePath: note.path, ...(link ? { link } : {}) });
+    this.pending.set(test.id, { test, title, notePath: note.path, ...(link ? { link } : {}) });
   }
 
   async onEnd(): Promise<void> {
@@ -134,7 +144,12 @@ export default class SentryReporter implements Reporter {
       } catch {
         // Reported as unreadable.
       }
-      tests.push({ title: p.title, note, ...(p.link ? { link: p.link } : {}) });
+      tests.push({
+        title: p.title,
+        note,
+        ...(p.link ? { link: p.link } : {}),
+        ...(p.test.outcome() === 'flaky' ? { flaky: true } : {}),
+      });
     }
     const summary = formatSummary(tests);
     if (summary) console.log(summary);

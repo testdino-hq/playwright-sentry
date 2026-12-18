@@ -109,6 +109,8 @@ A passing test attaches nothing. A failed test gets 2 attachments, which also sh
 | `testdino-sentry.json` | The trace ids, with the method, path and status of each call      |
 | `sentry-errors`        | A link to Sentry, filtered to those trace ids (needs `sentryOrg`) |
 
+A test that fails and then passes on a retry is listed in the summary as flaky, with what its failed attempt recorded.
+
 If you already extend `test` with your own fixtures, extend this one instead:
 
 ```ts

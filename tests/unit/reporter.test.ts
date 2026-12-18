@@ -110,9 +110,10 @@ describe('SentryReporter', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  const testCase = (id: string, title: string): TestCase =>
+  const testCase = (id: string, title: string, outcome = 'unexpected'): TestCase =>
     ({
       id,
+      outcome: () => outcome,
       location: { file: '/repo/tests/shop.spec.ts', line: 12, column: 1 },
       titlePath: () => ['', 'chromium', 'shop.spec.ts', title],
     }) as unknown as TestCase;
@@ -177,6 +178,31 @@ describe('SentryReporter', () => {
     expect(text).toContain('/api/second');
     expect(text).not.toContain('/api/first');
     expect(text).toContain('1 failed test recorded');
+  });
+
+  // Bug caught: a test that failed and then passed on retry was counted and marked as failed.
+  it('labels a test that passed on retry as flaky, not failed', async () => {
+    const path = join(dir, 'flaky.json');
+    await writeFile(path, JSON.stringify(note({ calls: [{ traceId: T1, method: 'GET', path: '/api/cart', status: 503 }] })));
+    const reporter = new SentryReporter();
+    begin(reporter);
+    const tc = testCase('1', 'sometimes fails', 'flaky');
+    reporter.onTestEnd(tc, result([{ name: NOTE_ATTACHMENT, contentType: 'application/json', path }]));
+    reporter.onTestEnd(tc, result([]));
+    await reporter.onEnd();
+    const text = log.mock.calls[0]![0] as string;
+    expect(text).toContain('Sentry: 1 flaky test recorded');
+    expect(text).toContain('~ shop.spec.ts:12 › sometimes fails (flaky: passed on retry)');
+    expect(text).not.toContain('failed test');
+    expect(text).toContain('503  GET /api/cart');
+  });
+
+  it('counts failed and flaky tests apart', () => {
+    const text = formatSummary([
+      { title: 'a', note: note() },
+      { title: 'b', note: note(), flaky: true },
+    ]);
+    expect(text).toContain('Sentry: 1 failed test and 1 flaky test recorded');
   });
 
   it('reports a note file that is missing instead of throwing', async () => {
