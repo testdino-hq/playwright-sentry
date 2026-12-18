@@ -341,8 +341,15 @@ function resolveUrl(url: string, baseURL?: string): URL | null {
   }
 }
 
+// A string matches whole URL parts only, so https://api.example.com never matches api.example.com.evil.net or another port.
+function matchesPrefix(href: string, prefix: string): boolean {
+  if (!href.startsWith(prefix)) return false;
+  return prefix.endsWith('/') || href.length === prefix.length || '/?#'.includes(href[prefix.length]!);
+}
+
 function isTarget(url: URL, targets: SentryTraceTargets): boolean {
-  return targets.some((t) => (typeof t === 'string' ? url.origin === t || url.href.startsWith(t) : t.test(url.href)));
+  // search, not test: it ignores lastIndex, which a /g pattern would carry from one call to the next.
+  return targets.some((t) => (typeof t === 'string' ? matchesPrefix(url.href, t) : url.href.search(t) !== -1));
 }
 
 function ownTraceHeader(headers: Record<string, string> | undefined): string | undefined {

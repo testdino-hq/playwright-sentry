@@ -595,6 +595,39 @@ describe('API requests', () => {
     ]);
   });
 
+  // Bug caught: a /g pattern kept lastIndex between calls, so every second call to a target got no header.
+  it('matches a /g pattern on every call', async () => {
+    const { api, sent } = fakeApi(200);
+    const request = traceApiRequests(api, [/payments\.example\.net/g]);
+    await request.get('https://payments.example.net/v1/a');
+    await request.get('https://payments.example.net/v1/b');
+    expect(sent.map((s) => parseSentryTrace(s.options?.headers?.['sentry-trace']) !== null)).toEqual([true, true]);
+  });
+
+  // Bug caught: a string target was a plain prefix, so it also matched a longer host name or another port.
+  it('matches a string target on whole URL parts only', async () => {
+    const { api, sent } = fakeApi(200);
+    const request = traceApiRequests(api, ['https://api.example.com', 'https://shop.example.com/v1']);
+    for (const url of [
+      'https://api.example.com/orders',
+      'https://api.example.com',
+      'https://shop.example.com/v1/cart',
+      'https://api.example.com.evil.net/orders',
+      'https://api.example.com:8443/orders',
+      'https://shop.example.com/v10/cart',
+    ]) {
+      await request.get(url);
+    }
+    expect(sent.map((s) => parseSentryTrace(s.options?.headers?.['sentry-trace']) !== null)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
   it('passes other members through, bound to the real context', async () => {
     const { api } = fakeApi();
     await traceApiRequests(api, []).dispose();
