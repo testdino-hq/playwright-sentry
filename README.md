@@ -78,7 +78,7 @@ The package sends nothing anywhere. It never calls Sentry and has no telemetry. 
 npm install --save-dev @testdino/playwright-sentry
 ```
 
-It needs `@playwright/test` 1.52 or newer, which you already have. It has no other dependencies.
+It needs Node.js 20 or newer and `@playwright/test` 1.52 or newer, which you already have. It has no other dependencies.
 
 ## Use
 
