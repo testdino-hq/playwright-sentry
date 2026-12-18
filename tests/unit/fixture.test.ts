@@ -175,15 +175,15 @@ describe('page traces', () => {
 
 describe('sentrySearchUrl', () => {
   it('builds an encoded issue search for the trace ids', () => {
-    expect(sentrySearchUrl('fuelmate', [TRACE])).toBe(
-      `https://fuelmate.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE}]`)}&statsPeriod=14d`
+    expect(sentrySearchUrl('acme', [TRACE])).toBe(
+      `https://acme.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE}]`)}&statsPeriod=14d`
     );
   });
 
   // Bug caught: hundreds of ids made a URL too long for Sentry or a proxy to open.
   it('puts only the newest 20 ids in the link', () => {
     const ids = Array.from({ length: 300 }, (_, i) => i.toString(16).padStart(32, '0'));
-    const url = decodeURIComponent(sentrySearchUrl('fuelmate', ids)!);
+    const url = decodeURIComponent(sentrySearchUrl('acme', ids)!);
     expect(url).toContain(ids.at(-1));
     expect(url).not.toContain(ids.at(-21));
     expect(url.match(/[0-9a-f]{32}/g)).toHaveLength(20);
@@ -199,7 +199,7 @@ describe('sentrySearchUrl', () => {
 
   it('refuses an org slug that would change the host', () => {
     expect(sentrySearchUrl('evil.com/x', [TRACE])).toBeNull();
-    expect(sentrySearchUrl('fuelmate', [])).toBeNull();
+    expect(sentrySearchUrl('acme', [])).toBeNull();
   });
 });
 
@@ -252,7 +252,7 @@ describe('recordTest', () => {
     return {
       status,
       expectedStatus,
-      title: 'customer sees stations',
+      title: 'customer places an order',
       outputPath: (name: string) => join(dir, name),
       attach,
     } as unknown as TestInfo;
@@ -264,7 +264,7 @@ describe('recordTest', () => {
       { sentryOrg },
       async () => {
         await watchContext({ context: context as never }, async () => {});
-        const req = fakeRequest('https://api.example.com/api/users/stations', { 'sentry-trace': HEADER });
+        const req = fakeRequest('https://api.example.com/api/orders', { 'sentry-trace': HEADER });
         context.emit('request', req);
         context.emit('response', fakeResponse(req, 500));
       },
@@ -306,7 +306,7 @@ describe('recordTest', () => {
     expect(options.path).toBe(join(dir, SENTRY_NOTE_NAME));
     expect(await noteOf()).toEqual({
       v: 1,
-      calls: [{ traceId: TRACE, method: 'GET', path: '/api/users/stations', status: 500 }],
+      calls: [{ traceId: TRACE, method: 'GET', path: '/api/orders', status: 500 }],
       pageTraces: [],
     });
   });
@@ -379,9 +379,9 @@ describe('recordTest', () => {
   });
 
   it('adds a Sentry search link when sentryOrg is set', async () => {
-    await run(fakeTestInfo('timedOut'), 'fuelmate');
+    await run(fakeTestInfo('timedOut'), 'acme');
     expect(attach).toHaveBeenCalledWith('sentry-errors', {
-      body: expect.stringContaining(`https://fuelmate.sentry.io/issues/?query=`),
+      body: expect.stringContaining(`https://acme.sentry.io/issues/?query=`),
       contentType: 'text/uri-list',
     });
   });
