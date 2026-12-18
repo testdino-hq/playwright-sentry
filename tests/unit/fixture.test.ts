@@ -601,6 +601,14 @@ describe('API requests', () => {
     expect((api as unknown as { dispose: ReturnType<typeof vi.fn> }).dispose).toHaveBeenCalled();
   });
 
+  // Bug caught: toString and valueOf were wrapped as API calls, so String(request) threw and left rejected promises.
+  it('leaves toString and valueOf alone', () => {
+    const { api } = fakeApi();
+    const request = traceApiRequests(api, []);
+    expect(() => String(request)).not.toThrow();
+    expect(request.valueOf()).toBe(api);
+  });
+
   it('recordSentry traces a hand-made request context on every host', async () => {
     const { api, sent } = fakeApi(200);
     await recordSentry(api).get('https://anywhere.example.org/x');

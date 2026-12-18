@@ -363,7 +363,8 @@ export function traceApiRequests(
     get(target, prop, receiver) {
       const value: unknown = Reflect.get(target, prop, receiver);
       if (typeof value !== 'function') return value;
-      if (typeof prop !== 'string' || !(prop in API_METHODS)) return value.bind(target);
+      // hasOwn, not `in`: `in` also matches toString and valueOf from Object's prototype.
+      if (typeof prop !== 'string' || !Object.hasOwn(API_METHODS, prop)) return value.bind(target);
       return async (urlOrRequest: string | Request, options: ApiOptions) => {
         const url = resolveUrl(typeof urlOrRequest === 'string' ? urlOrRequest : urlOrRequest.url(), baseURL);
         const method = (
