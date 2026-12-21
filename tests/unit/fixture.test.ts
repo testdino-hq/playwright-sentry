@@ -20,6 +20,7 @@ import {
   traceApiRequests,
   traceRequestFixture,
   parseSentryTrace,
+  orgSlug,
   recordTest,
   sentrySearchUrl,
   watchContext,
@@ -130,6 +131,39 @@ describe('SentryCallRecorder', () => {
   });
 });
 
+// Bug caught: a 500 early in a busy test was the first call the cap dropped, so its link lost the failure.
+describe('call caps keep failures', () => {
+  it('drops answered calls before a failed one past the count cap', () => {
+    const recorder = new SentryCallRecorder();
+    recorder.recordCall({ traceId: TRACE, method: 'POST', path: '/api/checkout', status: 500 });
+    for (let i = 0; i < MAX_RECORDED_CALLS; i++) {
+      recorder.recordCall({ traceId: TRACE, method: 'GET', path: `/api/item/${i}`, status: 200 });
+    }
+    const calls = recorder.note().calls;
+    expect(calls).toHaveLength(MAX_RECORDED_CALLS);
+    expect(calls[0]).toMatchObject({ path: '/api/checkout', status: 500 });
+  });
+
+  it('drops answered calls before a failed one when the note is too big', () => {
+    const recorder = new SentryCallRecorder();
+    const long = '/api/' + 'x'.repeat(MAX_PATH_LENGTH);
+    recorder.recordCall({ traceId: TRACE, method: 'POST', path: '/api/checkout', status: null });
+    for (let i = 1; i < MAX_RECORDED_CALLS; i++) {
+      recorder.recordCall({ traceId: TRACE, method: 'GET', path: long.slice(0, MAX_PATH_LENGTH), status: 200 });
+    }
+    const note = recorder.note();
+    expect(Buffer.byteLength(JSON.stringify(note))).toBeLessThanOrEqual(MAX_NOTE_BYTES);
+    expect(note.calls[0]).toMatchObject({ path: '/api/checkout', status: null });
+  });
+
+  // Bug caught: fetch(url, { method: 'patch' }) kept the lower case, which the note's schema rejects.
+  it('records a browser method in upper case', () => {
+    const recorder = new SentryCallRecorder();
+    recorder.onRequest(fakeRequest('https://api.example.com/api/a', { 'sentry-trace': HEADER }, 'patch'));
+    expect(recorder.note().calls[0]?.method).toBe('PATCH');
+  });
+});
+
 describe('envelopeTraceId', () => {
   it('reads the trace id from a Sentry envelope header', () => {
     const req = fakeRequest(ENVELOPE_URL, {}, 'POST', envelope({ event_id: 'e1', trace: { trace_id: PAGE_TRACE } }));
@@ -201,7 +235,17 @@ describe('sentrySearchUrl', () => {
 
   it('refuses an org slug that would change the host', () => {
     expect(sentrySearchUrl('evil.com/x', [TRACE])).toBeNull();
+    expect(sentrySearchUrl('https://evil.com', [TRACE])).toBeNull();
     expect(sentrySearchUrl('acme', [])).toBeNull();
+  });
+
+  // Bug caught: 'acme.sentry.io' gave no link and no warning, and the summary then said "Set sentryOrg".
+  it('accepts the org as its sentry.io host or address', () => {
+    for (const org of ['acme', 'acme.sentry.io', 'https://acme.sentry.io/', ' ACME.sentry.io ']) {
+      expect(orgSlug(org)?.toLowerCase()).toBe('acme');
+    }
+    expect(sentrySearchUrl('https://acme.sentry.io', [TRACE])).toBe(sentrySearchUrl('acme', [TRACE]));
+    expect(orgSlug('acme.example.com')).toBeNull();
   });
 });
 
@@ -489,6 +533,34 @@ describe('page errors', () => {
     expect(recorder.note().pageErrors).toEqual(["TypeError: Cannot read properties of undefined (reading '0')"]);
   });
 
+  // Bug caught: console.error(new Error('x')) logs "Error: x", and React 19 logs "%o\n\n%s" first; both were missed.
+  it('records a plain Error and one after a format string, from the error on', () => {
+    const recorder = new SentryCallRecorder();
+    const context = new FakeContext();
+    recorder.watch(context as never);
+    context.emit('console', logged('Error: Payment failed\n    at pay (app.js:1:1)'));
+    context.emit('console', logged('%o\n\n%s\n\n%s\n Error: Cart total is NaN\n    at Cart (app.js:9:9)'));
+    context.emit('console', logged('Uncaught RangeError: bad size'));
+    context.emit('console', logged('An error occurred while saving'));
+    context.emit('console', logged('TypeError'));
+    context.emit('console', logged('Errors were found in the form'));
+    // An app's own log line is no crash: only a stack makes a mid-text error one.
+    context.emit('console', logged('Payment Error: card declined'));
+    context.emit('console', logged('[api] Network Error: timeout'));
+    expect(recorder.note().pageErrors).toEqual([
+      'Error: Payment failed',
+      'Error: Cart total is NaN',
+      'Uncaught RangeError: bad size',
+      'TypeError',
+    ]);
+  });
+
+  it('strips terminal control characters from an error', () => {
+    const recorder = new SentryCallRecorder();
+    recorder.recordPageError('Error: \u001b]8;;https://evil.example/\u0007click\u001b[31m');
+    expect(recorder.note().pageErrors).toEqual(['Error: ]8;;https://evil.example/click[31m']);
+  });
+
   it('writes no pageErrors field when the page did not crash', () => {
     expect(new SentryCallRecorder().note()).not.toHaveProperty('pageErrors');
   });
@@ -717,6 +789,33 @@ describe('API requests', () => {
     ]);
   });
 
+  // Bug caught: the target was compared as text, so a user:password part that began with it sent the header elsewhere.
+  it('never sends the header to another host hidden behind a user:password part', async () => {
+    const { api, sent } = fakeApi(200);
+    const request = traceApiRequests(api, ['https://api.example.com']);
+    await request.get('https://api.example.com:x@evil.example/steal');
+    await request.get('https://api.example.com@evil.example/steal');
+    expect(sent.map((s) => s.options?.headers?.['sentry-trace'])).toEqual([undefined, undefined]);
+  });
+
+  // Bug caught: listing another host in sentryTraceTargets replaced the baseURL, so the app's own API lost its header.
+  it('adds sentryTraceTargets to the baseURL origin instead of replacing it', async () => {
+    const { api, sent } = fakeApi(200);
+    await traceRequestFixture(
+      { request: api, baseURL: 'https://shop.example.com', sentryTraceTargets: ['https://api.example.com'] },
+      async (request) => {
+        await request.get('/api/cart');
+        await request.get('https://api.example.com/v1/x');
+        await request.get('https://other.example.net/v1/x');
+      }
+    );
+    expect(sent.map((s) => parseSentryTrace(s.options?.headers?.['sentry-trace']) !== null)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+
   // Bug caught: a browser Request handed to fetch() lost its own sentry-trace header to a new one.
   it('keeps the sentry-trace header of a Request passed to fetch', async () => {
     const { api, sent } = fakeApi();
@@ -746,6 +845,24 @@ describe('API requests', () => {
     const { api, sent } = fakeApi(200);
     await recordSentry(api).get('https://anywhere.example.org/x');
     expect(parseSentryTrace(sent[0]?.options?.headers?.['sentry-trace'])).not.toBeNull();
+  });
+
+  // Bug caught: a context made with { baseURL } called with a relative path got no header and no record.
+  it('recordSentry traces and records relative calls, by baseURL when given', async () => {
+    const { api, sent } = fakeApi();
+    const note = await inTest(async () => {
+      await recordSentry(api).get('/api/orders');
+      const scoped = recordSentry(api, { baseURL: 'https://shop.example.com', targets: ['https://shop.example.com'] });
+      await scoped.post('/api/cart');
+    });
+    expect(sent.every((s) => parseSentryTrace(s.options?.headers?.['sentry-trace']) !== null)).toBe(true);
+    expect(note!.calls.map((c) => `${c.method} ${c.path}`)).toEqual(['GET /api/orders', 'POST /api/cart']);
+  });
+
+  it('sends no header on a relative call when targets are strings and no baseURL is given', async () => {
+    const { api, sent } = fakeApi(200);
+    await recordSentry(api, { targets: ['https://shop.example.com'] }).get('/api/cart');
+    expect(sent[0]?.options?.headers?.['sentry-trace']).toBeUndefined();
   });
 });
 

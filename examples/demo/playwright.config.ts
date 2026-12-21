@@ -1,8 +1,9 @@
 import { defineConfig } from '@playwright/test';
+import type { SentryOptions } from '@testdino/playwright-sentry';
 
 const port = 4572;
 
-export default defineConfig({
+export default defineConfig<SentryOptions>({
   testDir: './tests',
   outputDir: './test-results',
   workers: 1,
@@ -17,7 +18,7 @@ export default defineConfig({
     channel: process.env.PW_CHANNEL || undefined,
     // Your Sentry organization slug. With it, each failed test gets a link to its Sentry errors.
     sentryOrg: process.env.SENTRY_ORG || undefined,
-  } as never,
+  },
   webServer: {
     command: 'node server.mjs',
     cwd: import.meta.dirname,

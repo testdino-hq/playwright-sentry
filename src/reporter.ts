@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { relative } from 'node:path';
 import type { FullConfig, Reporter, TestCase, TestResult } from '@playwright/test/reporter';
 import type { SentryNote } from './index.js';
 
@@ -8,6 +9,19 @@ export const NOTE_ATTACHMENT = 'testdino-sentry.json';
 export const LINK_ATTACHMENT = 'sentry-errors';
 
 const MAX_LISTED = 5;
+// Control characters from a title or a page's error text would move the cursor or fake a link in the terminal.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+function clean(text: string): string {
+  return text.replace(CONTROL_CHARS, '');
+}
+
+// A note this version can't read (another format version, or a hand-edited file) shows as unreadable.
+function isNote(value: unknown): value is SentryNote {
+  const n = value as Partial<SentryNote> | null;
+  return typeof n === 'object' && n !== null && Array.isArray(n.calls) && Array.isArray(n.pageTraces);
+}
 
 export interface RecordedTest {
   title: string;
@@ -60,7 +74,7 @@ interface Row {
 
 function rowFor(t: RecordedTest): Row {
   const mark = t.flaky ? '~' : '✘';
-  const base = { mark, title: t.title, ...(t.link ? { link: t.link } : {}) };
+  const base = { mark, title: clean(t.title), ...(t.link ? { link: t.link } : {}) };
   if (!t.note) return { ...base, saw: 'The recording could not be read', rank: 5 };
   const failed = t.note.calls.filter((c) => c.status === null || c.status >= 500);
   const pageErrors = t.note.pageErrors ?? [];
@@ -141,7 +155,7 @@ export function formatSummary(tests: RecordedTest[], { width = 120, hyperlinks =
   rows.forEach((r, i) => {
     // Padded by the visible text: a link's escape codes take no columns.
     const ref = `${cell(i)}${' '.repeat(refWidth - refs[i]!.length)}`;
-    out.push(`  │ ${r.mark} ${cutMiddle(r.title, titleWidth)} │ ${cut(r.saw, sawWidth)} │ ${ref} │`);
+    out.push(`  │ ${r.mark} ${cutMiddle(r.title, titleWidth)} │ ${cut(clean(r.saw), sawWidth)} │ ${ref} │`);
   });
   out.push(border('└', '┴', '┘'));
   if (flaky > 0) out.push('', '  ~ flaky: failed, then passed on a retry. The row shows what the failed attempt saw.');
@@ -153,11 +167,16 @@ export function formatSummary(tests: RecordedTest[], { width = 120, hyperlinks =
     links.forEach((link, i) => out.push(`  [${i + 1}] ${link}`));
   }
 
-  out.push(
-    '',
-    '  A link means the test saw a server error or a page crash: open it to see the app error in Sentry.',
-    "  No link means no crash the test could see: check the test, or the page's content."
-  );
+  const legend: string[] = [];
+  if (rows.some((r) => r.link)) {
+    legend.push('  A link means the test saw a server error or a page crash: open it to see the app error in Sentry.');
+  }
+  // Only true of rows that saw nothing: a 4xx or an unreadable recording is not "no error", and a 500 with no link
+  // is missing sentryOrg, said below.
+  if (rows.some((r) => r.rank === 4)) {
+    legend.push("  No link and no error seen: check the test, or the page's content.");
+  }
+  if (legend.length > 0) out.push('', ...legend);
 
   const untraced = new Map<string, string>();
   for (const t of tests)
@@ -203,9 +222,11 @@ export function formatSummary(tests: RecordedTest[], { width = 120, hyperlinks =
 export default class SentryReporter implements Reporter {
   private readonly pending = new Map<string, Pending>();
   private rootDir = '';
+  private projects = 0;
 
   onBegin(config: FullConfig): void {
     this.rootDir = config.rootDir;
+    this.projects = config.projects.length;
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
@@ -215,10 +236,11 @@ export default class SentryReporter implements Reporter {
       return;
     }
     const link = result.attachments.find((a) => a.name === LINK_ATTACHMENT)?.body?.toString('utf8');
-    const file = test.location.file.startsWith(this.rootDir)
-      ? test.location.file.slice(this.rootDir.length).replace(/^[\\/]/, '')
-      : test.location.file;
-    const title = `${file}:${test.location.line} › ${test.titlePath().slice(3).join(' › ')}`;
+    const inRoot = relative(this.rootDir, test.location.file);
+    const file = inRoot && !inRoot.startsWith('..') ? inRoot : test.location.file;
+    // With several projects (chromium, firefox), the same test fails once per project: name it, as Playwright does.
+    const project = this.projects > 1 ? test.titlePath()[1] : '';
+    const title = `${project ? `[${project}] ` : ''}${file}:${test.location.line} › ${test.titlePath().slice(3).join(' › ')}`;
     // The last failed attempt wins: it is the one the run's result rests on.
     this.pending.set(test.id, { test, title, notePath: note.path, ...(link ? { link } : {}) });
   }
@@ -228,7 +250,8 @@ export default class SentryReporter implements Reporter {
     for (const p of this.pending.values()) {
       let note: SentryNote | null = null;
       try {
-        note = JSON.parse(await readFile(p.notePath, 'utf8')) as SentryNote;
+        const parsed: unknown = JSON.parse(await readFile(p.notePath, 'utf8'));
+        if (isNote(parsed)) note = parsed;
       } catch {
         // Reported as unreadable.
       }
@@ -239,8 +262,15 @@ export default class SentryReporter implements Reporter {
         ...(p.test.outcome() === 'flaky' ? { flaky: true } : {}),
       });
     }
-    const summary = formatSummary(tests, { width: process.stdout.columns || 120, hyperlinks: supportsHyperlinks() });
-    if (summary) console.log(summary);
+    try {
+      const summary = formatSummary(tests, { width: process.stdout.columns || 120, hyperlinks: supportsHyperlinks() });
+      if (summary) console.log(summary);
+    } catch (error) {
+      // A summary is a help, never a reason to fail the run.
+      console.error(
+        `[playwright-sentry] Summary not printed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
 
   printsToStdio(): boolean {

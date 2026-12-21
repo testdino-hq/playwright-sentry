@@ -61,11 +61,12 @@ If your API is on a different domain from your app, also add your API's address 
 
    ```ts
    import { defineConfig } from '@playwright/test';
+   import type { SentryOptions } from '@testdino/playwright-sentry';
 
-   export default defineConfig({
+   export default defineConfig<SentryOptions>({
      reporter: [['list'], ['@testdino/playwright-sentry/reporter']],
      use: {
-       sentryOrg: 'your-org-slug',
+       sentryOrg: 'your-org-slug', // the "acme" in acme.sentry.io
      },
    });
    ```

@@ -1,6 +1,6 @@
 {
   "name": "@testdino/playwright-sentry",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Playwright fixture that records the Sentry trace ids a failed test touched, so you can open the app error behind the failure.",
   "license": "MIT",
   "author": "TestDino",

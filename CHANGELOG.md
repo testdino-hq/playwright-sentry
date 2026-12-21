@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 (2026-12-21)
+
+Added:
+
+- `SentryOptions` is exported, so `defineConfig<SentryOptions>({ use: { sentryOrg } })` type-checks. The README's setup failed `tsc` before.
+- `recordSentry(api, { baseURL })`: a relative call on a wrapped `request.newContext({ baseURL })` is traced and recorded. Before, it got no header and no record.
+- `sentryOrg` also takes `acme.sentry.io` or `https://acme.sentry.io`. A value that is no org slug prints one warning instead of silently giving no links.
+- With more than one project, each row in the summary starts with its project's name, like `[firefox]`.
+
+Fixed:
+
+- `sentryTraceTargets` adds hosts to your `baseURL`'s origin. Before, setting it replaced the `baseURL`, so the app's own API calls lost their header.
+- A logged `Error: …` with no type name, and React 19's error log (which starts with a format string), are recorded as page crashes.
+- A string target is matched by protocol, host and path, so `https://api.example.com:x@evil.example` no longer matches `https://api.example.com`.
+- Terminal control characters are removed from page errors and titles, so a page can't move the cursor or fake a link in the summary.
+- When a test makes more calls than the caps allow, the calls that failed are kept over the ones that succeeded.
+- A lowercase method from `fetch(url, { method: 'patch' })` is recorded in upper case, as the schema requires.
+- A note the reporter can't read (another version, or a hand-edited file) shows as unreadable instead of crashing the summary.
+- The summary's legend no longer says "no crash" under a row that shows a server error.
+- A test folder whose name starts like `rootDir` is shown whole.
+
 ## 0.1.0 (2026-12-21)
 
 - The recorder fixture: `test`, `expect`, `recordSentry`, and the `sentryOrg`, `sentryUrl` and `sentryTraceTargets` options.
