@@ -80,8 +80,12 @@ jobs:
           if [ "$was" = "$now" ]; then
             echo "Version stays $now: nothing to publish."
             echo "changed=false" >> "$GITHUB_OUTPUT"
+          elif [ "$(printf '%s\n%s\n' "$was" "$now" | sort -V | tail -n1)" != "$now" ]; then
+            # npm would move "latest" back to the lower version for everyone who installs.
+            echo "Version went down $was -> $now: not publishing."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Version changed $was -> $now: will publish."
+            echo "Version went up $was -> $now: will publish."
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
