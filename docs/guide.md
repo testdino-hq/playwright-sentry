@@ -15,24 +15,44 @@ export const test = base.extend({/* your fixtures */});
 
 Calls made with Playwright's `request` fixture get their own `sentry-trace` header, so a backend error behind an API test can be found too. A test that never opens a page does not launch a browser.
 
-The header goes only to your `baseURL`'s origin. List other hosts with `sentryTraceTargets`:
+The header goes to your `baseURL`'s origin. To send it to more hosts, list them in `sentryTraceTargets`. Your `baseURL` keeps getting it:
 
 ```ts
 test.use({ sentryTraceTargets: ['https://api.example.com', /\.internal\.example\.com/] });
 ```
 
-A string matches a URL that starts with it and continues with `/`, `?`, `#`, `:` or nothing, so `https://api.example.com` does not match `https://api.example.com.evil.net`. A string with no port, like `http://localhost`, matches every port. A pattern is tested against the full URL.
+A string matches by protocol, host and path, never as plain text, so `https://api.example.com` does not match `https://api.example.com.evil.net`. A string with no port, like `http://localhost`, matches every port. A string with a path, like `https://example.com/api`, matches that path and below. A pattern is tested against the full URL.
+
+The header also follows a redirect the target answers with, to wherever it points.
 
 ## Contexts the test does not create
 
 Pages opened with `browser.newContext()` or `browser.newPage()` are recorded, including a page shared from `beforeAll`. Wrap a `launchPersistentContext`, `connectOverCDP` or Electron context, or a `request.newContext()`, with `recordSentry`:
 
 ```ts
+import { chromium, request } from '@playwright/test';
 import { recordSentry } from '@testdino/playwright-sentry';
 
-const context = recordSentry(await chromium.launchPersistentContext(dir));
-const api = recordSentry(await request.newContext(), { targets: ['https://api.example.com'] });
+const context = recordSentry(await chromium.launchPersistentContext('./user-data'));
+
+const baseURL = 'https://api.example.com';
+const api = recordSentry(await request.newContext({ baseURL }), { baseURL });
 ```
+
+A wrapped `request.newContext()` sends the header to every host. To limit it, pass `targets`, which work like `sentryTraceTargets`. Pass the same `baseURL` you made the context with, so a relative call like `api.get('/orders')` is matched by its real host.
+
+## Typing your config
+
+`sentryOrg`, `sentryUrl` and `sentryTraceTargets` are not Playwright's own options, so type the config with them, or TypeScript rejects them:
+
+```ts
+import { defineConfig } from '@playwright/test';
+import type { SentryOptions } from '@testdino/playwright-sentry';
+
+export default defineConfig<SentryOptions>({ use: { sentryOrg: 'your-org-slug' } });
+```
+
+`sentryOrg` takes `acme`, `acme.sentry.io` or `https://acme.sentry.io`. Anything else gets a warning and no links.
 
 ## Self-hosted Sentry
 
@@ -111,7 +131,7 @@ A failed test gets two attachments, shown in Playwright's HTML report:
 | `testdino-sentry.json` | The trace ids, with the method, path and status of each call                                                                                         |
 | `sentry-errors`        | A link to Sentry, filtered to those trace ids (needs `sentryOrg`). Only when a call failed with a server error or got no answer, or the page crashed |
 
-The file is capped at 256 KiB, 1,000 calls, 100 page traces and 20 untraced calls, keeping the newest. Its format is a small, versioned JSON document: see the [schema](../schema/testdino-sentry.v1.schema.json), the [examples](../schema/examples) and [how it works](how-it-works.md#the-file).
+The file is capped at 256 KiB, 1,000 calls, 100 page traces and 20 untraced calls, keeping the newest. Calls that failed or got no answer are kept over ones that succeeded. Its format is a small, versioned JSON document: see the [schema](../schema/testdino-sentry.v1.schema.json), the [examples](../schema/examples) and [how it works](how-it-works.md#the-file).
 
 ## Limits
 
@@ -119,4 +139,5 @@ The file is capped at 256 KiB, 1,000 calls, 100 page traces and 20 untraced call
 - A crash the app reports to Sentry without throwing it or logging it to the console gets no link. The command in [All errors behind a run](#all-errors-behind-a-run) still finds it.
 - WebSocket messages carry no trace header.
 - The link searches up to 20 trace ids over the last 14 days: those of the calls that failed first, then the newest others.
+- With more than one project, each row starts with its project's name, like `[firefox]`.
 - Tested with Chromium, Playwright 1.66 and Sentry SDK 11.27. Firefox and WebKit are not tested yet.

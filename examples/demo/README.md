@@ -26,9 +26,6 @@ Sentry: 1 failed test recorded
   │ ✘ checkout.spec.ts:17 › a customer in India can place an order │ 500  POST /api/checkout │ –      │
   └────────────────────────────────────────────────────────────────┴─────────────────────────┴────────┘
 
-  A link means the test saw a server error or a page crash: open it to see the app error in Sentry.
-  No link means no crash the test could see: check the test, or the page's content.
-
   Set sentryOrg in your Playwright config's `use` to get a link to each test's Sentry errors.
 ```
 

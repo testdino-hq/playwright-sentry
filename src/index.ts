@@ -37,7 +37,13 @@ const SENTRY_META_REVERSED = /<meta\s+content=["']([^"']+)["']\s+name=["']sentry
 const ORG_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
 const UNTRACED_TYPES = new Set(['fetch', 'xhr', 'document']);
 // An app that catches its own crash (a React error boundary) logs it with console.error instead of throwing it.
-const LOGGED_EXCEPTION = /^(?:Uncaught\s+)?[A-Z]\w*(?:Error|Exception)\b/;
+const LOGGED_EXCEPTION = /^(?:Uncaught\s+)?(?:[A-Z][A-Za-z0-9]*)?(?:Error|Exception)(?=:\s|\n|$)/;
+// React 19 logs a format string first ("%o\n\n%s…"), so later in the text only an error with a stack counts:
+// an app's own "Payment Error: card declined" has none.
+const LOGGED_WITH_STACK = /(?:^|\s)((?:Uncaught\s+)?(?:[A-Z][A-Za-z0-9]*)?(?:Error|Exception))(?::\s[^\n]*)?\n\s+at /;
+// Control characters, so a page's error text can't move the cursor or fake a link in the terminal.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
 
 function isDebugEnabled(): boolean {
   const flag = process.env.PLAYWRIGHT_SENTRY_DEBUG ?? process.env.TESTDINO_DEBUG;
@@ -115,7 +121,17 @@ type RecordingContext = Pick<BrowserContext, 'on' | 'off'>;
 
 // Only the first line: the rest is a stack trace, and a message can carry personal data.
 function firstLine(message: string): string {
-  return (message.split('\n', 1)[0] ?? '').trim().slice(0, MAX_PAGE_ERROR_LENGTH);
+  return (message.split('\n', 1)[0] ?? '').replace(CONTROL_CHARS, '').trim().slice(0, MAX_PAGE_ERROR_LENGTH);
+}
+
+// The note's schema allows upper-case methods only; fetch() leaves a custom method such as 'patch' as written.
+function methodOf(request: Request): string {
+  return request.method().toUpperCase();
+}
+
+// A failed or unanswered call is what the link is for, so the caps drop answered calls first.
+function isFailed(call: SentryCall): boolean {
+  return call.status === null || call.status >= 500;
 }
 
 export class SentryCallRecorder {
@@ -139,7 +155,8 @@ export class SentryCallRecorder {
     const traceId = parseSentryTrace(request.headers()['sentry-trace']);
     const path = traceId ? pathOf(request.url()) : null;
     if (!traceId || !path) return;
-    const call: SentryCall = { traceId, method: request.method(), path, status: null };
+    const method = methodOf(request);
+    const call: SentryCall = { traceId, method, path, status: null };
     this.recordCall(call);
     this.byRequest.set(request, call);
   };
@@ -161,7 +178,7 @@ export class SentryCallRecorder {
       return;
     const path = pathOf(request.url());
     if (!path || envelopeTraceId(request)) return;
-    const method = request.method();
+    const method = methodOf(request);
     if (request.resourceType() === 'document') {
       this.track(this.readPageTrace(response, method, path, status));
     } else {
@@ -175,7 +192,11 @@ export class SentryCallRecorder {
   };
 
   onConsole = (message: ConsoleMessage): void => {
-    if (message.type() === 'error' && LOGGED_EXCEPTION.test(message.text())) this.recordPageError(message.text());
+    if (message.type() !== 'error') return;
+    const text = message.text();
+    if (LOGGED_EXCEPTION.test(text)) return this.recordPageError(text);
+    const match = LOGGED_WITH_STACK.exec(text);
+    if (match) this.recordPageError(text.slice(match.index + match[0].indexOf(match[1]!)));
   };
 
   recordPageError(message: string): void {
@@ -189,7 +210,10 @@ export class SentryCallRecorder {
 
   recordCall(call: SentryCall): void {
     this.calls.push(call);
-    if (this.calls.length > MAX_RECORDED_CALLS) this.calls.shift();
+    if (this.calls.length > MAX_RECORDED_CALLS) {
+      const answered = this.calls.findIndex((c) => !isFailed(c));
+      this.calls.splice(answered === -1 ? 0 : answered, 1);
+    }
   }
 
   recordUntraced(call: UntracedCall): void {
@@ -254,14 +278,40 @@ export class SentryCallRecorder {
       ...(this.pageErrors.size > 0 ? { pageErrors: [...this.pageErrors] } : {}),
     };
     while (note.calls.length > 0 && Buffer.byteLength(JSON.stringify(note)) > MAX_NOTE_BYTES) {
-      note.calls.splice(0, Math.ceil(note.calls.length / 10));
+      let drop = Math.ceil(note.calls.length / 10);
+      const answered = note.calls.filter((c) => !isFailed(c) && drop-- > 0);
+      note.calls = answered.length > 0 ? note.calls.filter((c) => !answered.includes(c)) : note.calls.slice(drop);
     }
     return note;
   }
 }
 
+/** The organization slug from `acme`, `acme.sentry.io` or `https://acme.sentry.io/`, or null when it is none of these. */
+export function orgSlug(org: string): string | null {
+  const slug = org
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '')
+    .replace(/\.sentry\.io$/i, '');
+  return ORG_SLUG.test(slug) ? slug : null;
+}
+
+let warnedOrg: string | null = null;
+
+// Once per worker: without it a mistyped org gives no links and no reason why.
+function warnBadOrg(org: string): void {
+  if (warnedOrg === org) return;
+  warnedOrg = org;
+  console.warn(
+    `[playwright-sentry] sentryOrg "${org}" is not a Sentry organization slug, so failed tests get no Sentry link. ` +
+      'Use the "acme" in acme.sentry.io.'
+  );
+}
+
 export function sentrySearchUrl(org: string, traceIds: string[], sentryUrl?: string): string | null {
-  if (!ORG_SLUG.test(org) || traceIds.length === 0) return null;
+  const slug = orgSlug(org);
+  if (!slug || traceIds.length === 0) return null;
+  org = slug;
   // The newest ids only: a query of hundreds of ids makes a URL too long to open.
   const query = encodeURIComponent(`trace:[${traceIds.slice(-MAX_LINK_TRACES).join(',')}]`);
   if (!sentryUrl) return `https://${org}.sentry.io/issues/?query=${query}&statsPeriod=14d`;
@@ -292,6 +342,7 @@ export async function attachSentryNote(
   // The link keeps only the newest ids, so failed calls' ids go last and are never the ones cut.
   const others = [...note.calls.map((c) => c.traceId), ...note.pageTraces].filter((id) => !failed.has(id));
   const traceIds = [...new Set(others), ...failed];
+  if (sentryOrg && !orgSlug(sentryOrg)) warnBadOrg(sentryOrg);
   const link = sentryOrg ? sentrySearchUrl(sentryOrg, traceIds, sentryUrl) : null;
   if (link) await testInfo.attach('sentry-errors', { body: link, contentType: 'text/uri-list' });
 }
@@ -386,15 +437,23 @@ function resolveUrl(url: string, baseURL?: string): URL | null {
   }
 }
 
-// A string matches whole URL parts only, so https://api.example.com never matches api.example.com.evil.net; with no port it matches any port.
-function matchesPrefix(href: string, prefix: string): boolean {
-  if (!href.startsWith(prefix)) return false;
-  return prefix.endsWith('/') || href.length === prefix.length || '/?#:'.includes(href[prefix.length]!);
+// Stands in for a request context's baseURL, which Playwright doesn't expose: a relative call still has a path,
+// and a catch-all target still traces it. No string target matches this host.
+const UNKNOWN_BASE = 'http://base-url.invalid';
+
+// A string matches by parsed parts, never by text: https://api.example.com matches neither api.example.com.evil.net
+// nor https://api.example.com:x@evil.net. With no port it matches any port; with a path, that path and below.
+function matchesTarget(url: URL, target: string): boolean {
+  const t = resolveUrl(target);
+  if (!t || t.protocol !== url.protocol || t.hostname !== url.hostname) return false;
+  if (t.port && t.port !== url.port) return false;
+  const path = t.pathname;
+  return path === '/' || url.pathname === path || url.pathname.startsWith(path.endsWith('/') ? path : `${path}/`);
 }
 
 function isTarget(url: URL, targets: SentryTraceTargets): boolean {
   // search, not test: it ignores lastIndex, which a /g pattern would carry from one call to the next.
-  return targets.some((t) => (typeof t === 'string' ? matchesPrefix(url.href, t) : url.href.search(t) !== -1));
+  return targets.some((t) => (typeof t === 'string' ? matchesTarget(url, t) : url.href.search(t) !== -1));
 }
 
 function ownTraceHeader(headers: Record<string, string> | undefined): string | undefined {
@@ -418,7 +477,10 @@ export function traceApiRequests(
       // hasOwn, not `in`: `in` also matches toString and valueOf from Object's prototype.
       if (typeof prop !== 'string' || !Object.hasOwn(API_METHODS, prop)) return value.bind(target);
       return async (urlOrRequest: string | Request, options: ApiOptions) => {
-        const url = resolveUrl(typeof urlOrRequest === 'string' ? urlOrRequest : urlOrRequest.url(), baseURL);
+        const url = resolveUrl(
+          typeof urlOrRequest === 'string' ? urlOrRequest : urlOrRequest.url(),
+          baseURL ?? UNKNOWN_BASE
+        );
         const method = (
           API_METHODS[prop] ??
           options?.method ??
@@ -454,17 +516,24 @@ export function traceApiRequests(
   });
 }
 
+export interface RecordSentryOptions {
+  /** Where calls get a sentry-trace header. Default: every host. */
+  targets?: SentryTraceTargets;
+  /** The `baseURL` the context was made with, so a relative call is matched against `targets` by its real host. */
+  baseURL?: string;
+}
+
 /**
  * Records a context the test fixtures don't create (`launchPersistentContext`, `connectOverCDP`, Electron) from now
  * until it closes, or traces an `APIRequestContext` made with `request.newContext()` (every host unless `targets`).
  */
 export function recordSentry(context: BrowserContext): BrowserContext;
-export function recordSentry(request: APIRequestContext, options?: { targets?: SentryTraceTargets }): APIRequestContext;
+export function recordSentry(request: APIRequestContext, options?: RecordSentryOptions): APIRequestContext;
 export function recordSentry(
   target: BrowserContext | APIRequestContext,
-  options?: { targets?: SentryTraceTargets }
+  options?: RecordSentryOptions
 ): BrowserContext | APIRequestContext {
-  if (!('newPage' in target)) return traceApiRequests(target, options?.targets ?? [/^/]);
+  if (!('newPage' in target)) return traceApiRequests(target, options?.targets ?? [/^/], options?.baseURL);
   optIn(target);
   active?.watch(target);
   return target;
@@ -479,24 +548,33 @@ export async function traceRequestFixture(
   use: (request: APIRequestContext) => Promise<void>
 ): Promise<void> {
   const origin = baseURL ? resolveUrl(baseURL)?.origin : undefined;
-  await use(traceApiRequests(request, sentryTraceTargets ?? (origin ? [origin] : []), baseURL));
+  // Added to, never replacing, the baseURL's origin: listing another host must not stop tracing your own API.
+  await use(traceApiRequests(request, [...(origin ? [origin] : []), ...(sentryTraceTargets ?? [])], baseURL));
 }
 
-type SentryOptions = {
-  /** Your Sentry organization slug. When set, a failed test also gets a link to its Sentry errors in Playwright's own report. */
+/**
+ * The options this package adds to Playwright's `use`. Type your config with it:
+ * `defineConfig<SentryOptions>({ use: { sentryOrg: 'acme' } })`.
+ */
+export type SentryOptions = {
+  /**
+   * Your Sentry organization: `acme`, `acme.sentry.io` or `https://acme.sentry.io`. With it, a failed test that saw a
+   * server error, a request with no answer, or a page crash gets a link to its Sentry errors.
+   */
   sentryOrg: string | undefined;
   /** Your self-hosted Sentry's address, for that link. Leave unset on sentry.io. */
   sentryUrl: string | undefined;
-  /** Where `request` calls get a sentry-trace header. Default: your `baseURL`'s origin. */
+  /** More hosts whose `request` calls get a sentry-trace header. Your `baseURL`'s origin always does. */
   sentryTraceTargets: SentryTraceTargets | undefined;
-  _testdinoSentry: void;
 };
+
+type Fixtures = SentryOptions & { _testdinoSentry: void };
 
 /**
  * Playwright's `test`, recording the Sentry trace ids a failed test's pages and API calls used, so the app error
  * behind the failure can be looked up. Passing tests attach nothing.
  */
-export const test = base.extend<SentryOptions>({
+export const test = base.extend<Fixtures>({
   sentryOrg: [undefined, { option: true }],
   sentryUrl: [undefined, { option: true }],
   sentryTraceTargets: [undefined, { option: true }],

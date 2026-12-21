@@ -170,10 +170,38 @@ describe('formatSummary', () => {
     expect(table[0]!.length).toBeLessThanOrEqual(100);
   });
 
-  it('explains what a link and no link mean', () => {
-    const text = formatSummary([{ title: 't', note: note({ pageTraces: [T2] }) }]);
-    expect(text).toContain('A link means the test saw a server error or a page crash');
-    expect(text).toContain('No link means no crash the test could see');
+  it('explains a link only when there is one, and no link only when nothing failed', () => {
+    const quiet = formatSummary([{ title: 't', note: note({ pageTraces: [T2] }) }]);
+    expect(quiet).not.toContain('A link means');
+    expect(quiet).toContain('No link and no error seen');
+    const linked = formatSummary([
+      {
+        title: 't',
+        link: LINK,
+        note: note({ calls: [{ traceId: T1, method: 'GET', path: '/a', status: 500 }] }),
+      },
+    ]);
+    expect(linked).toContain('A link means the test saw a server error or a page crash');
+    expect(linked).not.toContain('No link and no error seen');
+    // A 500 with no link is missing sentryOrg, not "no error": the legend must not contradict the row.
+    const unlinked500 = formatSummary([
+      { title: 't', note: note({ calls: [{ traceId: T1, method: 'GET', path: '/a', status: 500 }] }) },
+    ]);
+    expect(unlinked500).not.toContain('No link and no error seen');
+    expect(unlinked500).toContain('Set sentryOrg');
+    const clientError = formatSummary([
+      { title: 't', note: note({ calls: [{ traceId: T1, method: 'GET', path: '/a', status: 404 }] }) },
+    ]);
+    expect(clientError).not.toContain('No link and no error seen');
+    expect(formatSummary([{ title: 't', note: null }])).not.toContain('No link and no error seen');
+  });
+
+  it('prints no control characters from a title or a page error, so the page cannot fake a link', () => {
+    const evil = '\u001b]8;;https://evil.example/\u001b\\click\u001b]8;;\u001b\\';
+    const text = formatSummary([
+      { title: `t ${evil}`, note: note({ pageTraces: [T2], pageErrors: [`Error: ${evil}`] }) },
+    ]);
+    expect(text).not.toContain('\u001b');
   });
 
   it('asks for sentryOrg when a test saw an error but no link was attached', () => {
@@ -235,7 +263,8 @@ describe('SentryReporter', () => {
       titlePath: () => ['', 'chromium', 'shop.spec.ts', title],
     }) as unknown as TestCase;
   const result = (attachments: TestResult['attachments']): TestResult => ({ attachments }) as unknown as TestResult;
-  const begin = (reporter: SentryReporter) => reporter.onBegin({ rootDir: '/repo/tests' } as unknown as FullConfig);
+  const begin = (reporter: SentryReporter, projects = 1) =>
+    reporter.onBegin({ rootDir: '/repo/tests', projects: Array(projects).fill({}) } as unknown as FullConfig);
 
   it('uses the attachment name the fixture writes', () => {
     expect(NOTE_ATTACHMENT).toBe(SENTRY_NOTE_NAME);
@@ -335,6 +364,53 @@ describe('SentryReporter', () => {
     );
     await expect(reporter.onEnd()).resolves.toBeUndefined();
     expect(log.mock.calls[0]![0]).toContain('The recording could not be read');
+  });
+
+  it('reads a note of the wrong shape as unreadable instead of crashing the summary', async () => {
+    const path = join(dir, 'other-version.json');
+    await writeFile(path, JSON.stringify({ v: 2 }));
+    const reporter = new SentryReporter();
+    begin(reporter);
+    reporter.onTestEnd(
+      testCase('1', 'odd'),
+      result([{ name: NOTE_ATTACHMENT, contentType: 'application/json', path }])
+    );
+    await expect(reporter.onEnd()).resolves.toBeUndefined();
+    expect(log.mock.calls[0]![0]).toContain('The recording could not be read');
+  });
+
+  it('names the project when the run has several, so each browser row can be told apart', async () => {
+    const path = join(dir, 'note.json');
+    await writeFile(path, JSON.stringify(note({ pageTraces: [T2] })));
+    const attachments = result([{ name: NOTE_ATTACHMENT, contentType: 'application/json', path }]);
+    const firefox = (id: string) =>
+      ({ ...testCase(id, 'pays'), titlePath: () => ['', 'firefox', 'shop.spec.ts', 'pays'] }) as unknown as TestCase;
+
+    const several = new SentryReporter();
+    begin(several, 2);
+    several.onTestEnd(firefox('1'), attachments);
+    await several.onEnd();
+    expect(log.mock.calls.at(-1)![0]).toContain('[firefox] shop.spec.ts:12 › pays');
+
+    const one = new SentryReporter();
+    begin(one, 1);
+    one.onTestEnd(firefox('2'), attachments);
+    await one.onEnd();
+    expect(log.mock.calls.at(-1)![0]).not.toContain('[firefox]');
+  });
+
+  it('keeps a sibling folder whole when it only starts like rootDir', async () => {
+    const path = join(dir, 'note.json');
+    await writeFile(path, JSON.stringify(note({ pageTraces: [T2] })));
+    const sibling = {
+      ...testCase('1', 'pays'),
+      location: { file: '/repo/tests-e2e/shop.spec.ts', line: 12, column: 1 },
+    } as unknown as TestCase;
+    const reporter = new SentryReporter();
+    begin(reporter);
+    reporter.onTestEnd(sibling, result([{ name: NOTE_ATTACHMENT, contentType: 'application/json', path }]));
+    await reporter.onEnd();
+    expect(log.mock.calls[0]![0]).toContain('/repo/tests-e2e/shop.spec.ts:12');
   });
 
   it('leaves the terminal to Playwright when it is the only reporter', () => {
