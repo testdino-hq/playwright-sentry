@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logos/header-dark.svg" />
-    <img src="docs/logos/header.svg" alt="Playwright + Sentry" width="337" />
+    <img src="docs/logos/header.svg" alt="Playwright + Sentry" width="420" />
   </picture>
 </p>
 
