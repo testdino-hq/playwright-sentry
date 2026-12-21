@@ -45,6 +45,13 @@
     "./schema.json": "./schema/testdino-sentry.v1.schema.json",
     "./package.json": "./package.json"
   },
+  "typesVersions": {
+    "*": {
+      "reporter": [
+        "./dist/reporter.d.ts"
+      ]
+    }
+  },
   "files": [
     "dist",
     "schema",
