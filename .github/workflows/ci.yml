@@ -86,7 +86,7 @@ jobs:
           fi
 
   publish:
-    name: Publish ${{ needs.version.outputs.version }} to npm
+    name: Publish to npm
     needs: [version, check, e2e]
     if: needs.version.outputs.changed == 'true'
     runs-on: ubuntu-latest
