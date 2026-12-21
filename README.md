@@ -5,8 +5,6 @@
   </picture>
 </p>
 
-# playwright-sentry
-
 Your Playwright test failed. Did the app break, or did the test?
 
 If your app uses Sentry, the answer is usually already there. This package connects the two: when a test fails, it shows what went wrong on the server or the page, and gives you a link that opens Sentry on exactly those errors.
