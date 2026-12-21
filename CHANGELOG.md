@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-21)
 
 - The recorder fixture: `test`, `expect`, `recordSentry`, and the `sentryOrg`, `sentryUrl` and `sentryTraceTargets` options.
 - A Sentry link on a failed test only when it saw evidence: a request that failed with a server error or got no answer, or a page crash. A test with nothing to see gets no link, so a link rarely opens an empty search.
