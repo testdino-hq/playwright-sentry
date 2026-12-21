@@ -12,8 +12,6 @@ When a test fails, it saves the Sentry trace ids that test touched. If the test 
 
 ![A full Playwright run on a demo store. When it ends, the summary table lists each failed test with what it saw and an Open in Sentry link, then the Sentry CLI lists the app errors behind the run.](docs/demo.gif)
 
-> Status: version 0.1.0. Not on npm yet.
-
 ## An example
 
 A customer in India tries to place an order, and the test fails.
