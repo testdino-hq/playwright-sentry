@@ -55,3 +55,82 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: npm run test:e2e
+
+  version:
+    name: Did package.json change its version?
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+      version: ${{ steps.compare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: compare
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          now=$(node -p "require('./package.json').version")
+          # The push's previous head, or the parent commit when GitHub has none (a new branch or a force-push).
+          base=$BEFORE
+          git cat-file -e "$base^{commit}" 2>/dev/null || base=HEAD^
+          was=$(git show "$base:package.json" | node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(0, 'utf8')).version)")
+          echo "version=$now" >> "$GITHUB_OUTPUT"
+          if [ "$was" = "$now" ]; then
+            echo "Version stays $now: nothing to publish."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          elif [ "$(printf '%s\n%s\n' "$was" "$now" | sort -V | tail -n1)" != "$now" ]; then
+            # npm would move "latest" back to the lower version for everyone who installs.
+            echo "Version went down $was -> $now: not publishing."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version went up $was -> $now: will publish."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    name: Publish to npm
+    needs: [version, check, e2e]
+    if: needs.version.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write # the tag and the GitHub release
+      id-token: write # npm trusted publishing: no token is stored anywhere
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          registry-url: 'https://registry.npmjs.org'
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - name: Publish, unless this version is already on npm
+        run: |
+          name=$(node -p "require('./package.json').name")
+          if npm view "$name@$VERSION" version >/dev/null 2>&1; then
+            echo "$name@$VERSION is already on npm: skipping the publish."
+          else
+            npm publish --access public
+          fi
+      - name: Tag and release, unless the tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "Tag v$VERSION exists: skipping the release."
+            exit 0
+          fi
+          awk -v v="$VERSION" '$0 ~ "^## "v"( |$)" {f=1; next} /^## / {f=0} f' CHANGELOG.md > notes.md
+          if [ -s notes.md ]; then
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md
+          else
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+          fi

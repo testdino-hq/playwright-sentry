@@ -24,3 +24,10 @@ npm run build && npm run test:e2e
 - A test that fails without the change.
 - No new runtime dependency. `@playwright/test` must stay a peer dependency, because a second copy of Playwright breaks test runs.
 - Nothing that records query strings, bodies, headers or cookies.
+
+## Releasing
+
+1. In one pull request, change `version` in `package.json` and add a `## <version> (<date>)` section to `CHANGELOG.md`.
+2. Merge it into `main`.
+
+CI sees the new version and, once every check passes, publishes it to npm, then creates the `v<version>` tag and a GitHub release from that CHANGELOG section. A merge that leaves the version alone, or lowers it, publishes nothing. Publishing uses npm trusted publishing, so no npm token is stored in this repo.
