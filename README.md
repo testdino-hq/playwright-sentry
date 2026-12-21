@@ -10,6 +10,8 @@ If your app uses Sentry, the real reason is usually already there. This fixture 
 
 When a test fails, it saves the Sentry trace ids that test touched. If the test saw a server error or a page crash, it gives you a link that opens Sentry on exactly those errors.
 
+![A full Playwright run on a demo store. When it ends, the summary table lists each failed test with what it saw and an Open in Sentry link, then the Sentry CLI lists the app errors behind the run.](docs/demo.gif)
+
 > Status: version 0.1.0. Not on npm yet.
 
 ## An example
@@ -31,8 +33,11 @@ That is true, and it does not help. The page showed an error. Why?
 ```
 Sentry: 1 failed test recorded
 
-    Test                                                          What the test saw        Sentry
-  ✘ checkout.spec.ts:17 › a customer in India can place an order  500  POST /api/checkout  Open in Sentry
+  ┌────────────────────────────────────────────────────────────────┬─────────────────────────┬────────────────┐
+  │   Test                                                         │ What the test saw       │ Sentry         │
+  ├────────────────────────────────────────────────────────────────┼─────────────────────────┼────────────────┤
+  │ ✘ checkout.spec.ts:17 › a customer in India can place an order │ 500  POST /api/checkout │ Open in Sentry │
+  └────────────────────────────────────────────────────────────────┴─────────────────────────┴────────────────┘
 ```
 
 **Sentry has the reason:**

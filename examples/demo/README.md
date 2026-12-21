@@ -20,8 +20,11 @@ The recorder ties the failed test to that error by trace id:
 ```
 Sentry: 1 failed test recorded
 
-    Test                                                          What the test saw        Sentry
-  ✘ checkout.spec.ts:17 › a customer in India can place an order  500  POST /api/checkout  Open in Sentry
+  ┌────────────────────────────────────────────────────────────────┬─────────────────────────┬────────────────┐
+  │   Test                                                         │ What the test saw       │ Sentry         │
+  ├────────────────────────────────────────────────────────────────┼─────────────────────────┼────────────────┤
+  │ ✘ checkout.spec.ts:17 › a customer in India can place an order │ 500  POST /api/checkout │ Open in Sentry │
+  └────────────────────────────────────────────────────────────────┴─────────────────────────┴────────────────┘
 ```
 
 ## With your own Sentry project
