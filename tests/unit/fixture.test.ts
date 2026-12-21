@@ -5,12 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response, TestInfo } from '@playwright/test';
 import {
   MAX_NOTE_BYTES,
+  MAX_PAGE_ERRORS,
+  MAX_PAGE_ERROR_LENGTH,
   MAX_PAGE_TRACES,
   MAX_PATH_LENGTH,
   MAX_RECORDED_CALLS,
   SENTRY_NOTE_NAME,
   MAX_UNTRACED,
   SentryCallRecorder,
+  attachSentryNote,
   envelopeTraceId,
   metaTraceId,
   recordSentry,
@@ -174,15 +177,15 @@ describe('page traces', () => {
 
 describe('sentrySearchUrl', () => {
   it('builds an encoded issue search for the trace ids', () => {
-    expect(sentrySearchUrl('fuelmate', [TRACE])).toBe(
-      `https://fuelmate.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE}]`)}&statsPeriod=14d`
+    expect(sentrySearchUrl('acme', [TRACE])).toBe(
+      `https://acme.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE}]`)}&statsPeriod=14d`
     );
   });
 
   // Bug caught: hundreds of ids made a URL too long for Sentry or a proxy to open.
   it('puts only the newest 20 ids in the link', () => {
     const ids = Array.from({ length: 300 }, (_, i) => i.toString(16).padStart(32, '0'));
-    const url = decodeURIComponent(sentrySearchUrl('fuelmate', ids)!);
+    const url = decodeURIComponent(sentrySearchUrl('acme', ids)!);
     expect(url).toContain(ids.at(-1));
     expect(url).not.toContain(ids.at(-21));
     expect(url.match(/[0-9a-f]{32}/g)).toHaveLength(20);
@@ -198,7 +201,7 @@ describe('sentrySearchUrl', () => {
 
   it('refuses an org slug that would change the host', () => {
     expect(sentrySearchUrl('evil.com/x', [TRACE])).toBeNull();
-    expect(sentrySearchUrl('fuelmate', [])).toBeNull();
+    expect(sentrySearchUrl('acme', [])).toBeNull();
   });
 });
 
@@ -251,7 +254,7 @@ describe('recordTest', () => {
     return {
       status,
       expectedStatus,
-      title: 'customer sees stations',
+      title: 'customer places an order',
       outputPath: (name: string) => join(dir, name),
       attach,
     } as unknown as TestInfo;
@@ -263,7 +266,7 @@ describe('recordTest', () => {
       { sentryOrg },
       async () => {
         await watchContext({ context: context as never }, async () => {});
-        const req = fakeRequest('https://api.example.com/api/users/stations', { 'sentry-trace': HEADER });
+        const req = fakeRequest('https://api.example.com/api/orders', { 'sentry-trace': HEADER });
         context.emit('request', req);
         context.emit('response', fakeResponse(req, 500));
       },
@@ -305,7 +308,7 @@ describe('recordTest', () => {
     expect(options.path).toBe(join(dir, SENTRY_NOTE_NAME));
     expect(await noteOf()).toEqual({
       v: 1,
-      calls: [{ traceId: TRACE, method: 'GET', path: '/api/users/stations', status: 500 }],
+      calls: [{ traceId: TRACE, method: 'GET', path: '/api/orders', status: 500 }],
       pageTraces: [],
     });
   });
@@ -331,6 +334,27 @@ describe('recordTest', () => {
     expect((await noteOf()).calls).toEqual([{ traceId: TRACE, method: 'POST', path: '/api/orders', status: 500 }]);
   });
 
+  // Bug caught: a page shared from beforeAll was made while no test ran, so no test using it recorded anything.
+  it('records a context made outside a test, in every test, until it closes', async () => {
+    const shared = new FakeContext();
+    const browser = { newContext: vi.fn().mockResolvedValue(shared) };
+    await watchNewContexts({ browser: browser as never }, async (b) => {
+      await b.newContext();
+      const useShared = () => {
+        const req = fakeRequest('https://api.example.com/api/orders', { 'sentry-trace': HEADER }, 'POST');
+        shared.emit('request', req);
+        shared.emit('response', fakeResponse(req, 500));
+      };
+      await recordTest({ sentryOrg: undefined }, async () => useShared(), fakeTestInfo('failed'));
+      expect((await noteOf()).calls).toEqual([{ traceId: TRACE, method: 'POST', path: '/api/orders', status: 500 }]);
+
+      shared.emit('close', undefined);
+      attach.mockClear();
+      await recordTest({ sentryOrg: undefined }, async () => useShared(), fakeTestInfo('failed'));
+      expect((await noteOf()).calls).toEqual([]);
+    });
+  });
+
   // Bug caught: a context that outlives the test kept feeding a finished test's recorder.
   it('stops listening when the test ends', async () => {
     const context = new FakeContext();
@@ -339,6 +363,7 @@ describe('recordTest', () => {
       async () => {
         await watchContext({ context: context as never }, async () => {});
         expect(context.listening()).toBe(true);
+        expect(context.hears('weberror') && context.hears('console')).toBe(true);
       },
       fakeTestInfo('passed')
     );
@@ -357,9 +382,9 @@ describe('recordTest', () => {
   });
 
   it('adds a Sentry search link when sentryOrg is set', async () => {
-    await run(fakeTestInfo('timedOut'), 'fuelmate');
+    await run(fakeTestInfo('timedOut'), 'acme');
     expect(attach).toHaveBeenCalledWith('sentry-errors', {
-      body: expect.stringContaining(`https://fuelmate.sentry.io/issues/?query=`),
+      body: expect.stringContaining(`https://acme.sentry.io/issues/?query=`),
       contentType: 'text/uri-list',
     });
   });
@@ -387,9 +412,96 @@ describe('recordTest', () => {
     expect((await noteOf()).calls).toEqual([{ traceId: TRACE, method: 'GET', path: '/orders', status: 500 }]);
   });
 
+  // Bug caught: 20+ later calls with their own trace ids pushed the failed call's id out of the link.
+  it('keeps the failed call in the link when later calls would push it out', async () => {
+    const failedId = 'f'.repeat(32);
+    const later = Array.from({ length: 25 }, (_, i) => ({
+      traceId: i.toString(16).padStart(32, '0'),
+      method: 'DELETE',
+      path: `/api/cleanup/${i}`,
+      status: 204,
+    }));
+    const note: SentryNote = {
+      v: 1,
+      calls: [{ traceId: failedId, method: 'POST', path: '/api/checkout', status: 500 }, ...later],
+      pageTraces: [],
+    };
+    await attachSentryNote(fakeTestInfo('failed'), note, 'acme');
+    const [, { body }] = attach.mock.calls.find(([name]) => name === 'sentry-errors') as [string, { body: string }];
+    expect(decodeURIComponent(body)).toContain(failedId);
+  });
+
+  // Bug caught: every failed test got a link, so a test that saw no error opened an empty Sentry search.
+  it('attaches no link when no call failed and the page did not crash', async () => {
+    const note: SentryNote = {
+      v: 1,
+      calls: [{ traceId: TRACE, method: 'POST', path: '/api/orders', status: 401 }],
+      pageTraces: ['2'.repeat(32)],
+    };
+    await attachSentryNote(fakeTestInfo('failed'), note, 'acme');
+    expect(attach.mock.calls.map(([name]) => name)).toEqual([SENTRY_NOTE_NAME]);
+  });
+
+  it('attaches a link for a page crash even when every call succeeded', async () => {
+    const note: SentryNote = {
+      v: 1,
+      calls: [{ traceId: TRACE, method: 'GET', path: '/api/cart', status: 200 }],
+      pageTraces: [],
+      pageErrors: ["TypeError: Cannot read properties of undefined (reading 'min')"],
+    };
+    await attachSentryNote(fakeTestInfo('failed'), note, 'acme');
+    expect(attach).toHaveBeenCalledWith('sentry-errors', expect.objectContaining({ contentType: 'text/uri-list' }));
+  });
+
   it('never fails the test when attaching throws', async () => {
     attach.mockRejectedValue(new Error('disk full'));
     await expect(run(fakeTestInfo('failed'))).resolves.toBeUndefined();
+  });
+});
+
+describe('page errors', () => {
+  const thrown = (error: Error) => ({ error: () => error });
+  const logged = (text: string, type = 'error') => ({ type: () => type, text: () => text });
+
+  it('records a thrown error with its type, first line only, capped', () => {
+    const recorder = new SentryCallRecorder();
+    const context = new FakeContext();
+    recorder.watch(context as never);
+    context.emit('weberror', thrown(new TypeError('price is undefined')));
+    context.emit('weberror', thrown(new Error(`Error: ${'x'.repeat(500)}\n    at render (app.js:1:1)`)));
+    const errors = recorder.note().pageErrors!;
+    expect(errors[0]).toBe('TypeError: price is undefined');
+    expect(errors[1]).toHaveLength(MAX_PAGE_ERROR_LENGTH);
+    expect(errors[1]).not.toContain('at render');
+  });
+
+  // Bug caught: a crash a React error boundary catches is only logged, so listening for thrown errors missed it.
+  it('records an exception the app logged, and skips other console errors', () => {
+    const recorder = new SentryCallRecorder();
+    const context = new FakeContext();
+    recorder.watch(context as never);
+    context.emit(
+      'console',
+      logged("TypeError: Cannot read properties of undefined (reading '0')\n    at vh (main.js:2:1)")
+    );
+    context.emit('console', logged('Failed to load resource: the server responded with a status of 500 ()'));
+    context.emit('console', logged('TypeError: looks like one, but it is a warning', 'warning'));
+    expect(recorder.note().pageErrors).toEqual(["TypeError: Cannot read properties of undefined (reading '0')"]);
+  });
+
+  it('writes no pageErrors field when the page did not crash', () => {
+    expect(new SentryCallRecorder().note()).not.toHaveProperty('pageErrors');
+  });
+
+  it('keeps the newest past the cap, and a repeat counts once as newest', () => {
+    const recorder = new SentryCallRecorder();
+    for (let i = 0; i < MAX_PAGE_ERRORS + 3; i++) recorder.recordPageError(`Error: ${i}`);
+    recorder.recordPageError('Error: 5');
+    const errors = recorder.note().pageErrors!;
+    expect(errors).toHaveLength(MAX_PAGE_ERRORS);
+    expect(errors.at(-1)).toBe('Error: 5');
+    expect(errors).not.toContain('Error: 0');
+    expect(new Set(errors).size).toBe(errors.length);
   });
 });
 
@@ -401,6 +513,16 @@ describe('untraced calls', () => {
     r.onRequest(req);
     r.onResponse(fakeResponse(req, 502));
     expect(r.note().untraced).toEqual([{ method: 'GET', path: '/api/orders', status: 502 }]);
+  });
+
+  // Bug caught: a 5xx with a sentry-trace header that didn't parse was neither recorded nor listed as a setup gap.
+  it('lists a 5xx whose sentry-trace header does not parse as untraced', () => {
+    const r = new SentryCallRecorder();
+    const req = fakeRequest('https://api.example.com/api/orders', { 'sentry-trace': 'undefined' });
+    r.onRequest(req);
+    r.onResponse(fakeResponse(req, 500));
+    expect(r.note().calls).toEqual([]);
+    expect(r.note().untraced).toEqual([{ method: 'GET', path: '/api/orders', status: 500 }]);
   });
 
   it('skips 4xx, static assets, and a failing Sentry envelope POST', () => {
@@ -554,10 +676,70 @@ describe('API requests', () => {
     ]);
   });
 
+  // Bug caught: a /g pattern kept lastIndex between calls, so every second call to a target got no header.
+  it('matches a /g pattern on every call', async () => {
+    const { api, sent } = fakeApi(200);
+    const request = traceApiRequests(api, [/payments\.example\.net/g]);
+    await request.get('https://payments.example.net/v1/a');
+    await request.get('https://payments.example.net/v1/b');
+    expect(sent.map((s) => parseSentryTrace(s.options?.headers?.['sentry-trace']) !== null)).toEqual([true, true]);
+  });
+
+  // Bug caught: a string target was a plain prefix, so it also matched a longer host name.
+  it('matches a string target on whole URL parts only', async () => {
+    const { api, sent } = fakeApi(200);
+    const request = traceApiRequests(api, [
+      'https://api.example.com',
+      'https://shop.example.com/v1',
+      'http://localhost',
+    ]);
+    for (const url of [
+      'https://api.example.com/orders',
+      'https://api.example.com',
+      'https://shop.example.com/v1/cart',
+      'https://api.example.com.evil.net/orders',
+      'https://shop.example.com/v10/cart',
+      'https://api.example.com:8443/orders',
+      'http://localhost:3000/api/x',
+      'http://localhost.evil.net/api/x',
+    ]) {
+      await request.get(url);
+    }
+    expect(sent.map((s) => parseSentryTrace(s.options?.headers?.['sentry-trace']) !== null)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  // Bug caught: a browser Request handed to fetch() lost its own sentry-trace header to a new one.
+  it('keeps the sentry-trace header of a Request passed to fetch', async () => {
+    const { api, sent } = fakeApi();
+    const note = await inTest(async () => {
+      const request = traceApiRequests(api, ['https://shop.example.com']);
+      await request.fetch(fakeRequest('https://shop.example.com/api/cart', { 'sentry-trace': HEADER }, 'POST'));
+    });
+    expect(sent[0]?.options?.headers?.['sentry-trace']).toBeUndefined();
+    expect(note!.calls).toEqual([{ traceId: TRACE, method: 'POST', path: '/api/cart', status: 500 }]);
+  });
+
   it('passes other members through, bound to the real context', async () => {
     const { api } = fakeApi();
     await traceApiRequests(api, []).dispose();
     expect((api as unknown as { dispose: ReturnType<typeof vi.fn> }).dispose).toHaveBeenCalled();
+  });
+
+  // Bug caught: toString and valueOf were wrapped as API calls, so String(request) threw and left rejected promises.
+  it('leaves toString and valueOf alone', () => {
+    const { api } = fakeApi();
+    const request = traceApiRequests(api, []);
+    expect(() => String(request)).not.toThrow();
+    expect(request.valueOf()).toBe(api);
   });
 
   it('recordSentry traces a hand-made request context on every host', async () => {

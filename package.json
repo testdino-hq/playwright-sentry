@@ -45,6 +45,13 @@
     "./schema.json": "./schema/testdino-sentry.v1.schema.json",
     "./package.json": "./package.json"
   },
+  "typesVersions": {
+    "*": {
+      "reporter": [
+        "./dist/reporter.d.ts"
+      ]
+    }
+  },
   "files": [
     "dist",
     "schema",
@@ -53,7 +60,7 @@
   ],
   "sideEffects": false,
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "scripts": {
     "build": "tsup",
@@ -84,5 +91,10 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.62.0",
     "vitest": "^4.1.9"
+  },
+  "overrides": {
+    "tsup": {
+      "esbuild": "$esbuild"
+    }
   }
 }

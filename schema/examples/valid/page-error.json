@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "calls": [{ "traceId": "5f0e1c2d3b4a59687766554433221100", "method": "GET", "path": "/api/cart", "status": 200 }],
+  "pageTraces": ["5f0e1c2d3b4a59687766554433221100"],
+  "pageErrors": ["TypeError: Cannot read properties of undefined (reading 'min')"]
+}

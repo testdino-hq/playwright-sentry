@@ -18,23 +18,26 @@ flowchart LR
     P -- "API call with a<br/>sentry-trace header" --> C1["calls: trace id,<br/>method, path, status"]
     P -- "Upload from the Sentry SDK<br/>(envelope, tunnel routes too)" --> C2["pageTraces: trace id"]
     P -- "Page that failed on the server,<br/>read from its sentry-trace meta tag" --> C1
-    P -- "Server error with<br/>no sentry-trace header" --> C3["untraced: method,<br/>path, status"]
+    P -- "Server error with no<br/>valid sentry-trace header" --> C3["untraced: method,<br/>path, status"]
+    P -- "Error the page threw, or an<br/>exception it logged" --> C4["pageErrors: first line"]
     R -- "The fixture adds a fresh<br/>sentry-trace header" --> C1
 
     C1 --> N["testdino-sentry.json<br/>attached to the failed test"]
     C2 --> N
     C3 --> N
-    N --> L["Sentry search link"]
+    C4 --> N
+    N -- "a call failed<br/>or the page crashed" --> L["Sentry search link"]
     N --> S["Terminal summary"]
 ```
 
-| Source                                              | What is read                                    | Why                                                                                                                   |
-| :-------------------------------------------------- | :---------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
-| A request with a `sentry-trace` header              | The trace id, method, path and later the status | The main case: an API call your app made                                                                              |
-| A POST whose first line is a Sentry envelope header | Only the trace id in that header                | A crash on a page that made no API call. Works through a `tunnel` route, since the body is checked, not the URL       |
-| A page that answered 5xx                            | The `sentry-trace` meta tag in its `<head>`     | A browser sends no trace header for a page load, so a server-rendered error is found by the tag the server SDK writes |
-| A 5xx call with no `sentry-trace` header            | Method, path, status                            | Nothing to ask Sentry. It shows a setup gap instead of blaming the test                                               |
-| A call made with `request`                          | The trace id the fixture itself generated       | An API test has no browser SDK, so the fixture adds the header                                                        |
+| Source                                                                       | What is read                                         | Why                                                                                                                   |
+| :--------------------------------------------------------------------------- | :--------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------- |
+| A request with a `sentry-trace` header                                       | The trace id, method, path and later the status      | The main case: an API call your app made                                                                              |
+| A POST whose first line is a Sentry envelope header                          | Only the trace id in that header                     | A crash on a page that made no API call. Works through a `tunnel` route, since the body is checked, not the URL       |
+| A page that answered 5xx                                                     | The `sentry-trace` meta tag in its `<head>`          | A browser sends no trace header for a page load, so a server-rendered error is found by the tag the server SDK writes |
+| A 5xx call with no `sentry-trace` header                                     | Method, path, status                                 | Nothing to ask Sentry. It shows a setup gap instead of blaming the test                                               |
+| A call made with `request`                                                   | The trace id the fixture itself generated            | An API test has no browser SDK, so the fixture adds the header                                                        |
+| An error the page threw, or a `console.error` that starts with an error name | The first line of the message, cut to 200 characters | Tells a frontend crash from a test problem. React error boundaries log a crash instead of throwing it                 |
 
 ## When things happen
 
@@ -54,7 +57,7 @@ sequenceDiagram
         F-->>PW: attach nothing
     else the test failed
         F->>D: write testdino-sentry.json
-        F-->>PW: attach the file, and a Sentry link if sentryOrg is set
+        F-->>PW: attach the file, and a Sentry link if sentryOrg is set and a call failed or the page crashed
     end
     PW->>PW: after the run, the reporter prints the summary
 ```
@@ -80,6 +83,6 @@ The recorder is torn down after the test's contexts close. The Sentry SDK often 
 }
 ```
 
-`status` is `null` when no response arrived before the test ended. `untraced` is left out when empty. The full rules are in the [schema](../schema/testdino-sentry.v1.schema.json).
+`status` is `null` when no response arrived before the test ended. `untraced` and `pageErrors` are left out when empty. The full rules are in the [schema](../schema/testdino-sentry.v1.schema.json).
 
 Any tool can read this file. The version number changes only if a reader of version 1 would misread the new format.

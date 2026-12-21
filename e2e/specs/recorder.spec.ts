@@ -32,6 +32,24 @@ test('browser: a context the test opens itself', async ({ browser }) => {
   fail();
 });
 
+test.describe('a page shared from beforeAll', () => {
+  let shared: Page;
+  // beforeAll gets no baseURL: it is a test option, and the page is made outside any test.
+  test.beforeAll(async ({ browser }) => {
+    shared = await browser.newPage();
+  });
+  test.afterAll(async () => {
+    await shared.context().close();
+  });
+
+  test('browser: a page shared from beforeAll', async () => {
+    const seen = responses(shared, '/api/cart', '/api/untraced', '/monitoring');
+    await shared.goto('http://127.0.0.1:4571/');
+    await seen;
+    fail();
+  });
+});
+
 test('api: request fixture adds a trace header', async ({ request }) => {
   const response = await request.get('/api/echo?email=person@example.com');
   const { trace } = (await response.json()) as { trace: string | null };
@@ -45,6 +63,14 @@ test('passing test attaches nothing', async ({ page }) => {
   await page.goto('/');
   await seen;
   await expect(page.locator('h1')).toHaveText('shop');
+});
+
+test('crashing page: logged and thrown exceptions, every call fine', async ({ page }) => {
+  const thrown = page.waitForEvent('pageerror');
+  const seen = responses(page, '/api/ok');
+  await page.goto('/crash');
+  await Promise.all([seen, thrown]);
+  fail();
 });
 
 test('healthy page: traced call that succeeded', async ({ page }) => {

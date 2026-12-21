@@ -91,10 +91,11 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     !/person@example\.com|email=|TypeError|\?/.test(r.raw ?? ''),
     r.raw
   );
+  check('browser: failed resource loads are not page errors', r.note?.pageErrors === undefined, r.raw);
   check(
-    'browser: link searches both traces in the right org',
+    'browser: link searches both traces in the right org, the failed call last',
     r.link ===
-      `https://acme.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE_API},${TRACE_PAGE}]`)}&statsPeriod=14d`,
+      `https://acme.sentry.io/issues/?query=${encodeURIComponent(`trace:[${TRACE_PAGE},${TRACE_API}]`)}&statsPeriod=14d`,
     r.link
   );
 }
@@ -115,6 +116,16 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const r = get('browser: a context the test opens itself');
   check(
     'own context: traced call recorded',
+    r.note?.calls?.some((c) => c.traceId === TRACE_API && c.path === '/api/cart' && c.status === 500),
+    r.raw
+  );
+}
+
+// 3b. A page made in beforeAll, outside any test, and used by a test.
+{
+  const r = get('browser: a page shared from beforeAll');
+  check(
+    'shared page: traced call recorded',
     r.note?.calls?.some((c) => c.traceId === TRACE_API && c.path === '/api/cart' && c.status === 500),
     r.raw
   );
@@ -150,27 +161,47 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     same(r.note?.calls, [{ traceId: TRACE_API, method: 'GET', path: '/api/ok', status: 200 }]),
     r.raw
   );
+  check('healthy: no link, since nothing failed or crashed', r.link === null, r.link);
+}
+
+// 6b. A page that crashed while every call succeeded.
+{
+  const r = get('crashing page: logged and thrown exceptions, every call fine');
+  check('crash: note matches the schema', r.note && validate(r.note), JSON.stringify(validate.errors));
+  check(
+    'crash: both crashes recorded, first line only',
+    same(r.note?.pageErrors, [
+      "TypeError: Cannot read properties of undefined (reading 'min')",
+      'RangeError: total is out of range',
+    ]),
+    JSON.stringify(r.note?.pageErrors)
+  );
+  check('crash: linked to Sentry', r.link?.startsWith('https://acme.sentry.io/issues/?query='), r.link);
 }
 
 // 7. The terminal summary.
-check('summary: counts the failed tests', output.includes('Sentry: 5 failed tests recorded'), 'missing count line');
+check('summary: counts the failed tests', output.includes('Sentry: 7 failed tests recorded'), 'missing count line');
 check(
   'summary: names a test by file, line and title',
-  /✘ recorder\.spec\.ts:\d+ › browser: traced 500, page trace and untraced 502/.test(output)
+  /│ ✘ recorder\.spec\.ts:\d+ › .*untraced 502 +│ 500 {2}GET \/api\/cart/.test(output)
 );
 check('summary: lists the failed traced call', output.includes('500  GET /api/cart'));
-check('summary: prints the Sentry link', output.includes('Open in Sentry: https://acme.sentry.io/issues/?query='));
+check(
+  'summary: numbers the Sentry links below the table',
+  output.includes('  [1] https://acme.sentry.io/issues/?query=')
+);
+check('summary: shows a page crash', output.includes('Page error: RangeError: total is out'));
 check(
   'summary: explains the setup gap',
   output.includes('502  GET /api/untraced') && output.includes('tracePropagationTargets')
 );
 check(
-  'summary: says when no traced request failed',
-  output.includes('No traced request failed with a server error (1 trace).')
+  'summary: says when the test saw no error',
+  /traced call that succeeded +│ No server or page error +│ – +│/.test(output)
 );
 check(
   'summary: passing test is not listed',
-  !output.slice(output.indexOf('Sentry: 5 failed')).includes('passing test attaches nothing')
+  !output.slice(output.indexOf('Sentry: 7 failed')).includes('passing test attaches nothing')
 );
 
 if (failures.length > 0) {
