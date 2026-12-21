@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logos/header-dark.svg" />
+    <img src="docs/logos/header.svg" alt="Playwright + Sentry" width="320" />
+  </picture>
+</p>
+
 # playwright-sentry
 
 Your Playwright test failed. Did the app break, or did the test?
@@ -155,4 +162,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 [MIT](LICENSE).
 
-Sentry is a registered trademark of Functional Software, Inc. This project is not affiliated with or endorsed by Sentry.
+Playwright is a trademark of Microsoft Corporation. Sentry is a registered trademark of Functional Software, Inc. This project is not affiliated with or endorsed by Microsoft or Sentry.
