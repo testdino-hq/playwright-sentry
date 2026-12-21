@@ -19,6 +19,13 @@ const healthy = `<!doctype html><html><head><title>ok</title></head><body><h1>ok
   fetch('/api/ok', { headers: { 'sentry-trace': '${TRACE_API}-aaaaaaaaaaaaaaaa-1' } }).catch(() => {});
 </script></body></html>`;
 
+// Crashes the way a React app does: an error boundary logs one exception, then an event handler throws another.
+const crash = `<!doctype html><html><head><title>crash</title></head><body><h1>crash</h1><script>
+  fetch('/api/ok', { headers: { 'sentry-trace': '${TRACE_API}-aaaaaaaaaaaaaaaa-1' } }).catch(() => {});
+  console.error('TypeError: Cannot read properties of undefined (reading \\'min\\')\\n    at Delivery (main.js:1:1)');
+  setTimeout(() => { throw new RangeError('total is out of range'); }, 0);
+</script></body></html>`;
+
 const ssrError = `<!doctype html><html><head><meta name="sentry-trace" content="${TRACE_SSR}-bbbbbbbbbbbbbbbb-1"></head><body>Server error</body></html>`;
 
 const server = http.createServer((req, res) => {
@@ -26,6 +33,7 @@ const server = http.createServer((req, res) => {
   const html = (status, body) => res.writeHead(status, { 'content-type': 'text/html' }).end(body);
   if (pathname === '/') return html(200, shop);
   if (pathname === '/healthy') return html(200, healthy);
+  if (pathname === '/crash') return html(200, crash);
   if (pathname === '/ssr') return html(500, ssrError);
   if (pathname === '/api/cart') return res.writeHead(500).end('boom');
   if (pathname === '/api/untraced') return res.writeHead(502).end('bad gateway');

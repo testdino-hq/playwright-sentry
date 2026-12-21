@@ -46,6 +46,12 @@
           "status": { "type": "integer", "minimum": 500, "maximum": 599 }
         }
       }
+    },
+    "pageErrors": {
+      "description": "First line of each crash the page threw or logged as an exception, such as \"TypeError: x is undefined\". No stack trace. Newest 10. Absent when the page did not crash.",
+      "type": "array",
+      "maxItems": 10,
+      "items": { "type": "string", "minLength": 1, "maxLength": 200 }
     }
   },
   "$defs": {

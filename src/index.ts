@@ -7,9 +7,11 @@ import {
   type APIResponse,
   type Browser,
   type BrowserContext,
+  type ConsoleMessage,
   type Request,
   type Response,
   type TestInfo,
+  type WebError,
 } from '@playwright/test';
 
 export const SENTRY_NOTE_NAME = 'testdino-sentry.json';
@@ -19,6 +21,8 @@ export const MAX_PAGE_TRACES = 100;
 export const MAX_NOTE_BYTES = 256 * 1024;
 export const MAX_PATH_LENGTH = 512;
 export const MAX_UNTRACED = 20;
+export const MAX_PAGE_ERRORS = 10;
+export const MAX_PAGE_ERROR_LENGTH = 200;
 const MAX_LINK_TRACES = 20;
 // An envelope's header line is a few hundred bytes; decoding only this much keeps large uploads cheap.
 const ENVELOPE_HEADER_BYTES = 4096;
@@ -32,6 +36,8 @@ const SENTRY_META = /<meta\s+name=["']sentry-trace["']\s+content=["']([^"']+)["'
 const SENTRY_META_REVERSED = /<meta\s+content=["']([^"']+)["']\s+name=["']sentry-trace["']/i;
 const ORG_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
 const UNTRACED_TYPES = new Set(['fetch', 'xhr', 'document']);
+// An app that catches its own crash (a React error boundary) logs it with console.error instead of throwing it.
+const LOGGED_EXCEPTION = /^(?:Uncaught\s+)?[A-Z]\w*(?:Error|Exception)\b/;
 
 function isDebugEnabled(): boolean {
   const flag = process.env.PLAYWRIGHT_SENTRY_DEBUG ?? process.env.TESTDINO_DEBUG;
@@ -58,6 +64,8 @@ export interface SentryNote {
   // Trace ids the app's own Sentry SDK reported from the page, so an error on a page that made no API call can still be matched.
   pageTraces: string[];
   untraced?: UntracedCall[];
+  // First line of each crash the page threw or logged, so the reporter can tell a frontend crash from a test problem.
+  pageErrors?: string[];
 }
 
 /** Where `request` calls get a sentry-trace header: a URL prefix or origin, or a pattern tested against the full URL. */
@@ -105,10 +113,16 @@ export function metaTraceId(html: string): string | null {
 
 type RecordingContext = Pick<BrowserContext, 'on' | 'off'>;
 
+// Only the first line: the rest is a stack trace, and a message can carry personal data.
+function firstLine(message: string): string {
+  return (message.split('\n', 1)[0] ?? '').trim().slice(0, MAX_PAGE_ERROR_LENGTH);
+}
+
 export class SentryCallRecorder {
   private readonly calls: SentryCall[] = [];
   private readonly pageTraces = new Set<string>();
   private readonly untraced: UntracedCall[] = [];
+  private readonly pageErrors = new Set<string>();
   private readonly byRequest = new WeakMap<Request, SentryCall>();
   private readonly watched = new Set<RecordingContext>();
   private readonly pending = new Set<Promise<void>>();
@@ -155,6 +169,24 @@ export class SentryCallRecorder {
     }
   };
 
+  onWebError = (error: WebError): void => {
+    const { name, message } = error.error();
+    this.recordPageError(name && !message.startsWith(name) ? `${name}: ${message}` : message);
+  };
+
+  onConsole = (message: ConsoleMessage): void => {
+    if (message.type() === 'error' && LOGGED_EXCEPTION.test(message.text())) this.recordPageError(message.text());
+  };
+
+  recordPageError(message: string): void {
+    const line = firstLine(message);
+    if (!line) return;
+    // Keep the newest: the crash that failed the test is usually among the last.
+    this.pageErrors.delete(line);
+    this.pageErrors.add(line);
+    if (this.pageErrors.size > MAX_PAGE_ERRORS) this.pageErrors.delete(this.pageErrors.values().next().value!);
+  }
+
   recordCall(call: SentryCall): void {
     this.calls.push(call);
     if (this.calls.length > MAX_RECORDED_CALLS) this.calls.shift();
@@ -198,6 +230,8 @@ export class SentryCallRecorder {
     if (this.watched.has(context)) return;
     context.on('request', this.onRequest);
     context.on('response', this.onResponse);
+    context.on('weberror', this.onWebError);
+    context.on('console', this.onConsole);
     this.watched.add(context);
   }
 
@@ -205,6 +239,8 @@ export class SentryCallRecorder {
     for (const c of this.watched) {
       c.off('request', this.onRequest);
       c.off('response', this.onResponse);
+      c.off('weberror', this.onWebError);
+      c.off('console', this.onConsole);
     }
     this.watched.clear();
   }
@@ -215,6 +251,7 @@ export class SentryCallRecorder {
       calls: [...this.calls],
       pageTraces: [...this.pageTraces],
       ...(this.untraced.length > 0 ? { untraced: [...this.untraced] } : {}),
+      ...(this.pageErrors.size > 0 ? { pageErrors: [...this.pageErrors] } : {}),
     };
     while (note.calls.length > 0 && Buffer.byteLength(JSON.stringify(note)) > MAX_NOTE_BYTES) {
       note.calls.splice(0, Math.ceil(note.calls.length / 10));
@@ -249,8 +286,10 @@ export async function attachSentryNote(
   await writeFile(path, JSON.stringify(note));
   await testInfo.attach(SENTRY_NOTE_NAME, { path, contentType: 'application/json' });
 
-  // The link keeps only the newest ids, so failed calls' ids go last and are never the ones cut.
+  // A link with nothing behind it reads as a broken tool, so link only when a call failed or the page crashed.
   const failed = new Set(note.calls.filter((c) => c.status === null || c.status >= 500).map((c) => c.traceId));
+  if (failed.size === 0 && (note.pageErrors ?? []).length === 0) return;
+  // The link keeps only the newest ids, so failed calls' ids go last and are never the ones cut.
   const others = [...note.calls.map((c) => c.traceId), ...note.pageTraces].filter((id) => !failed.has(id));
   const traceIds = [...new Set(others), ...failed];
   const link = sentryOrg ? sentrySearchUrl(sentryOrg, traceIds, sentryUrl) : null;

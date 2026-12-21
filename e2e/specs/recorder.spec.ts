@@ -65,6 +65,14 @@ test('passing test attaches nothing', async ({ page }) => {
   await expect(page.locator('h1')).toHaveText('shop');
 });
 
+test('crashing page: logged and thrown exceptions, every call fine', async ({ page }) => {
+  const thrown = page.waitForEvent('pageerror');
+  const seen = responses(page, '/api/ok');
+  await page.goto('/crash');
+  await Promise.all([seen, thrown]);
+  fail();
+});
+
 test('healthy page: traced call that succeeded', async ({ page }) => {
   const seen = responses(page, '/api/ok');
   await page.goto('/healthy');

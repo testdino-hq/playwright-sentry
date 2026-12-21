@@ -4,6 +4,8 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
 import type { Request, Response } from '@playwright/test';
 import {
+  MAX_PAGE_ERRORS,
+  MAX_PAGE_ERROR_LENGTH,
   MAX_PAGE_TRACES,
   MAX_PATH_LENGTH,
   MAX_RECORDED_CALLS,
@@ -34,6 +36,8 @@ describe('note schema', () => {
     expect(schema.properties.calls.maxItems).toBe(MAX_RECORDED_CALLS);
     expect(schema.properties.pageTraces.maxItems).toBe(MAX_PAGE_TRACES);
     expect(schema.properties.untraced.maxItems).toBe(MAX_UNTRACED);
+    expect(schema.properties.pageErrors.maxItems).toBe(MAX_PAGE_ERRORS);
+    expect(schema.properties.pageErrors.items.maxLength).toBe(MAX_PAGE_ERROR_LENGTH);
     expect(schema.$defs.path.maxLength).toBe(MAX_PATH_LENGTH);
   });
 

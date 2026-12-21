@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response, TestInfo } from '@playwright/test';
 import {
   MAX_NOTE_BYTES,
+  MAX_PAGE_ERRORS,
+  MAX_PAGE_ERROR_LENGTH,
   MAX_PAGE_TRACES,
   MAX_PATH_LENGTH,
   MAX_RECORDED_CALLS,
@@ -361,6 +363,7 @@ describe('recordTest', () => {
       async () => {
         await watchContext({ context: context as never }, async () => {});
         expect(context.listening()).toBe(true);
+        expect(context.hears('weberror') && context.hears('console')).toBe(true);
       },
       fakeTestInfo('passed')
     );
@@ -428,9 +431,77 @@ describe('recordTest', () => {
     expect(decodeURIComponent(body)).toContain(failedId);
   });
 
+  // Bug caught: every failed test got a link, so a test that saw no error opened an empty Sentry search.
+  it('attaches no link when no call failed and the page did not crash', async () => {
+    const note: SentryNote = {
+      v: 1,
+      calls: [{ traceId: TRACE, method: 'POST', path: '/api/orders', status: 401 }],
+      pageTraces: ['2'.repeat(32)],
+    };
+    await attachSentryNote(fakeTestInfo('failed'), note, 'acme');
+    expect(attach.mock.calls.map(([name]) => name)).toEqual([SENTRY_NOTE_NAME]);
+  });
+
+  it('attaches a link for a page crash even when every call succeeded', async () => {
+    const note: SentryNote = {
+      v: 1,
+      calls: [{ traceId: TRACE, method: 'GET', path: '/api/cart', status: 200 }],
+      pageTraces: [],
+      pageErrors: ["TypeError: Cannot read properties of undefined (reading 'min')"],
+    };
+    await attachSentryNote(fakeTestInfo('failed'), note, 'acme');
+    expect(attach).toHaveBeenCalledWith('sentry-errors', expect.objectContaining({ contentType: 'text/uri-list' }));
+  });
+
   it('never fails the test when attaching throws', async () => {
     attach.mockRejectedValue(new Error('disk full'));
     await expect(run(fakeTestInfo('failed'))).resolves.toBeUndefined();
+  });
+});
+
+describe('page errors', () => {
+  const thrown = (error: Error) => ({ error: () => error });
+  const logged = (text: string, type = 'error') => ({ type: () => type, text: () => text });
+
+  it('records a thrown error with its type, first line only, capped', () => {
+    const recorder = new SentryCallRecorder();
+    const context = new FakeContext();
+    recorder.watch(context as never);
+    context.emit('weberror', thrown(new TypeError('price is undefined')));
+    context.emit('weberror', thrown(new Error(`Error: ${'x'.repeat(500)}\n    at render (app.js:1:1)`)));
+    const errors = recorder.note().pageErrors!;
+    expect(errors[0]).toBe('TypeError: price is undefined');
+    expect(errors[1]).toHaveLength(MAX_PAGE_ERROR_LENGTH);
+    expect(errors[1]).not.toContain('at render');
+  });
+
+  // Bug caught: a crash a React error boundary catches is only logged, so listening for thrown errors missed it.
+  it('records an exception the app logged, and skips other console errors', () => {
+    const recorder = new SentryCallRecorder();
+    const context = new FakeContext();
+    recorder.watch(context as never);
+    context.emit(
+      'console',
+      logged("TypeError: Cannot read properties of undefined (reading '0')\n    at vh (main.js:2:1)")
+    );
+    context.emit('console', logged('Failed to load resource: the server responded with a status of 500 ()'));
+    context.emit('console', logged('TypeError: looks like one, but it is a warning', 'warning'));
+    expect(recorder.note().pageErrors).toEqual(["TypeError: Cannot read properties of undefined (reading '0')"]);
+  });
+
+  it('writes no pageErrors field when the page did not crash', () => {
+    expect(new SentryCallRecorder().note()).not.toHaveProperty('pageErrors');
+  });
+
+  it('keeps the newest past the cap, and a repeat counts once as newest', () => {
+    const recorder = new SentryCallRecorder();
+    for (let i = 0; i < MAX_PAGE_ERRORS + 3; i++) recorder.recordPageError(`Error: ${i}`);
+    recorder.recordPageError('Error: 5');
+    const errors = recorder.note().pageErrors!;
+    expect(errors).toHaveLength(MAX_PAGE_ERRORS);
+    expect(errors.at(-1)).toBe('Error: 5');
+    expect(errors).not.toContain('Error: 0');
+    expect(new Set(errors).size).toBe(errors.length);
   });
 });
 
