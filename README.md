@@ -5,9 +5,13 @@
   </picture>
 </p>
 
-Your Playwright test failed. Did the app break, or did the test?
+<p align="center">
+  <b>Your Playwright test failed. Did the app break, or did the test?</b>
+</p>
 
-If your app uses Sentry, the answer is usually already there. This package connects the two: when a test fails, it shows what went wrong on the server or the page, and gives you a link that opens Sentry on exactly those errors.
+<p align="center">
+  If your app uses Sentry, the answer is usually already there. This package connects the two: when a test fails, it shows what went wrong on the server or the page, and gives you a link that opens Sentry on exactly those errors.
+</p>
 
 ![A full Playwright run on a demo store. When it ends, the summary table lists each failed test with what it saw and an Open in Sentry link, then the Sentry CLI lists the app errors behind the run.](docs/demo.gif)
 
