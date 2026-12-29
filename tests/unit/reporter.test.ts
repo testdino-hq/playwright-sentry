@@ -1,8 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FullConfig, TestCase, TestResult } from '@playwright/test/reporter';
+import type { FullConfig, FullResult, TestCase, TestResult } from '@playwright/test/reporter';
 import { SENTRY_NOTE_NAME, type SentryNote } from '../../src/index.js';
 import SentryReporter, {
   LINK_ATTACHMENT,
@@ -415,5 +416,159 @@ describe('SentryReporter', () => {
 
   it('leaves the terminal to Playwright when it is the only reporter', () => {
     expect(new SentryReporter().printsToStdio()).toBe(false);
+  });
+
+  describe('Markdown report', () => {
+    const start = (reporter: SentryReporter, over: object = {}) =>
+      reporter.onBegin({
+        rootDir: '/repo/tests',
+        configFile: join(dir, 'playwright.config.ts'),
+        projects: [{ outputDir: join(dir, 'test-results') }],
+        ...over,
+      } as unknown as FullConfig);
+    const fail = async (reporter: SentryReporter, tc = testCase('1', 'pays'), file = 'n.json', trace = T1) => {
+      const path = join(dir, file);
+      await writeFile(
+        path,
+        JSON.stringify(note({ calls: [{ traceId: trace, method: 'POST', path: '/api/checkout', status: 500 }] }))
+      );
+      reporter.onTestEnd(tc, {
+        status: 'failed',
+        errors: [{ message: 'Expected "Order confirmed"' }],
+        attachments: [{ name: NOTE_ATTACHMENT, contentType: 'application/json', path }],
+      } as unknown as TestResult);
+    };
+    const withOrg = (tc: TestCase): TestCase =>
+      Object.assign(tc, { parent: { project: () => ({ use: { sentryOrg: 'acme' } }) } });
+    const defaultPath = () => join(dir, 'test-results', 'sentry-report.md');
+    const printed = () => log.mock.calls.flat().join('\n');
+
+    it("writes it to Playwright's output folder by default, with the config's org, and prints the path", async () => {
+      const reporter = new SentryReporter();
+      start(reporter);
+      await fail(reporter, withOrg(testCase('1', 'pays')));
+      await reporter.onEnd();
+      const md = await readFile(defaultPath(), 'utf8');
+      expect(md).toContain('`500 POST /api/checkout` (1 test)');
+      expect(md).toContain('Expected "Order confirmed"');
+      expect(md).toContain('sentry issue list acme/');
+      expect(printed()).toContain('Report for your AI agent: ');
+    });
+
+    it("writes it to a path relative to the config file's folder", async () => {
+      const reporter = new SentryReporter({ markdownReport: 'out/ai.md' });
+      start(reporter);
+      await fail(reporter);
+      await reporter.onEnd();
+      expect(existsSync(join(dir, 'out/ai.md'))).toBe(true);
+      expect(existsSync(defaultPath())).toBe(false);
+    });
+
+    it('writes nothing when turned off', async () => {
+      const reporter = new SentryReporter({ markdownReport: false });
+      start(reporter);
+      await fail(reporter);
+      await reporter.onEnd();
+      expect(existsSync(defaultPath())).toBe(false);
+      expect(printed()).not.toContain('Report for your AI agent');
+    });
+
+    // Bug caught: an agent fixing yesterday's failures after today's run passed.
+    it("removes an earlier run's report when the first test starts", async () => {
+      await writeFile(join(dir, 'ai.md'), 'old');
+      const reporter = new SentryReporter({ markdownReport: 'ai.md' });
+      start(reporter);
+      // `playwright test --list` gets this far, and runs nothing.
+      expect(existsSync(join(dir, 'ai.md'))).toBe(true);
+      reporter.onTestBegin();
+      expect(existsSync(join(dir, 'ai.md'))).toBe(false);
+      await reporter.onEnd();
+      expect(existsSync(join(dir, 'ai.md'))).toBe(false);
+    });
+
+    it('says why it could not be written, and never throws', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      await writeFile(join(dir, 'file'), '');
+      const reporter = new SentryReporter({ markdownReport: 'file/ai.md' });
+      start(reporter);
+      await fail(reporter);
+      await expect(reporter.onEnd()).resolves.toBeUndefined();
+      expect(error.mock.calls.flat().join()).toContain('Report not written');
+      error.mockRestore();
+    });
+
+    // Bug caught: `playwright merge-reports` has no `use`, so the command lost its org.
+    it.each([
+      [LINK, 'https://acme.sentry.io/issues/'],
+      [
+        LINK.replace('acme.sentry.io', 'sentry.example.com/base/organizations/acme'),
+        'https://sentry.example.com/base/organizations/acme/issues/',
+      ],
+    ])("takes the org from the test's own link: %s", async (link, expected) => {
+      const reporter = new SentryReporter();
+      start(reporter);
+      const path = join(dir, 'n.json');
+      await writeFile(path, JSON.stringify(note({ calls: [{ traceId: T1, method: 'GET', path: '/a', status: 500 }] })));
+      reporter.onTestEnd(
+        testCase('1', 'merged'),
+        result([
+          { name: NOTE_ATTACHMENT, contentType: 'application/json', path },
+          { name: LINK_ATTACHMENT, contentType: 'text/uri-list', body: Buffer.from(link) },
+        ])
+      );
+      await reporter.onEnd();
+      const md = await readFile(defaultPath(), 'utf8');
+      expect(md).toContain('sentry issue list acme/');
+      expect(md).toContain(`Or open: <${expected}?query=`);
+    });
+
+    it('searches every attempt of a retried test', async () => {
+      const reporter = new SentryReporter();
+      start(reporter);
+      const tc = testCase('1', 'retried');
+      await fail(reporter, tc, 'a.json', T1);
+      await fail(reporter, tc, 'b.json', T2);
+      await reporter.onEnd();
+      expect(await readFile(defaultPath(), 'utf8')).toContain(`trace:[${T1},${T2}]`);
+    });
+
+    // Bug caught: globalSetup failed, and the last run's report stayed at a custom path.
+    it('removes an old report when the run failed before any test, but not after --list', async () => {
+      const old = join(dir, 'ai.md');
+      await writeFile(old, 'old');
+      const reporter = new SentryReporter({ markdownReport: 'ai.md' });
+      start(reporter);
+      await reporter.onEnd({ status: 'passed' } as FullResult);
+      expect(existsSync(old)).toBe(true);
+      await reporter.onEnd({ status: 'failed' } as FullResult);
+      expect(existsSync(old)).toBe(false);
+    });
+
+    it('leaves out a test Playwright stopped, and keeps every error of a failed one', async () => {
+      const reporter = new SentryReporter();
+      start(reporter);
+      const path = join(dir, 'n.json');
+      await writeFile(path, JSON.stringify(note({ pageTraces: [T1] })));
+      const attachments = [{ name: NOTE_ATTACHMENT, contentType: 'application/json', path }];
+      const errors = [{ message: 'Test timeout of 30000ms exceeded.' }, { message: "waiting for locator('#pay')" }];
+      reporter.onTestEnd(testCase('1', 'slow'), { status: 'interrupted', attachments } as unknown as TestResult);
+      reporter.onTestEnd(testCase('2', 'pays'), { status: 'timedOut', errors, attachments } as unknown as TestResult);
+      await reporter.onEnd();
+      const md = await readFile(defaultPath(), 'utf8');
+      expect(md).toContain('1 failed test, in 1 group.');
+      expect(md).toContain("waiting for locator('#pay')");
+    });
+
+    it('counts failed tests that recorded nothing, but not flaky ones', async () => {
+      const reporter = new SentryReporter();
+      start(reporter);
+      await fail(reporter);
+      const bare = { status: 'failed', errors: [], attachments: [] } as unknown as TestResult;
+      const expected = { expectedStatus: 'passed' };
+      reporter.onTestEnd(Object.assign(testCase('2', 'plain test'), expected), bare);
+      reporter.onTestEnd(Object.assign(testCase('3', 'flaky', 'flaky'), expected), bare);
+      await reporter.onEnd();
+      expect(await readFile(defaultPath(), 'utf8')).toContain('1 more failed test is not in this file');
+    });
   });
 });

@@ -29,6 +29,8 @@ Sentry: 1 failed test recorded
   Set sentryOrg in your Playwright config's `use` to get a link to each test's Sentry errors.
 ```
 
+It also writes `examples/demo/test-results/sentry-report.md`, a report for an AI agent.
+
 The Sentry column shows `–` because the demo has no Sentry project to link to. To get the link, use your own.
 
 ## With your own Sentry project

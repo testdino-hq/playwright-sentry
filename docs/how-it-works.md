@@ -28,6 +28,7 @@ flowchart LR
     C4 --> N
     N -- "a call failed<br/>or the page crashed" --> L["Sentry search link"]
     N --> S["Terminal summary"]
+    N --> M["sentry-report.md<br/>for AI agents"]
 ```
 
 | Source                                                                       | What is read                                         | Why                                                                                                                   |
@@ -59,7 +60,7 @@ sequenceDiagram
         F->>D: write testdino-sentry.json
         F-->>PW: attach the file, and a Sentry link if sentryOrg is set and a call failed or the page crashed
     end
-    PW->>PW: after the run, the reporter prints the summary
+    PW->>PW: after the run, the reporter prints the summary and writes sentry-report.md
 ```
 
 The recorder is torn down after the test's contexts close. The Sentry SDK often sends its last upload as the page unloads, and that upload carries the trace id of the crash.
