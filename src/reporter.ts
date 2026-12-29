@@ -1,7 +1,13 @@
-import { readFile } from 'node:fs/promises';
-import { relative } from 'node:path';
-import type { FullConfig, Reporter, TestCase, TestResult } from '@playwright/test/reporter';
-import type { SentryNote } from './index.js';
+import { rmSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import type { FullConfig, FullResult, Reporter, TestCase, TestResult } from '@playwright/test/reporter';
+import { RANK, clean, isNote, whatTestSaw, type RecordedTest } from './evidence.js';
+import type { SentryNote, SentryOptions } from './index.js';
+import { linkSource } from './link.js';
+import { formatMarkdown } from './markdown.js';
+
+export type { RecordedTest };
 
 // Kept in step with SENTRY_NOTE_NAME in index.ts by a unit test. Not imported, so the reporter
 // process never loads the fixture.
@@ -9,33 +15,39 @@ export const NOTE_ATTACHMENT = 'testdino-sentry.json';
 export const LINK_ATTACHMENT = 'sentry-errors';
 
 const MAX_LISTED = 5;
-// Control characters from a title or a page's error text would move the cursor or fake a link in the terminal.
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
-
-function clean(text: string): string {
-  return text.replace(CONTROL_CHARS, '');
-}
-
-// A note this version can't read (another format version, or a hand-edited file) shows as unreadable.
-function isNote(value: unknown): value is SentryNote {
-  const n = value as Partial<SentryNote> | null;
-  return typeof n === 'object' && n !== null && Array.isArray(n.calls) && Array.isArray(n.pageTraces);
-}
-
-export interface RecordedTest {
-  title: string;
-  note: SentryNote | null;
-  link?: string;
-  /** Failed, then passed on a retry. */
-  flaky?: boolean;
-}
 
 interface Pending {
   test: TestCase;
   title: string;
-  notePath: string;
+  file: string;
+  /** Every failed attempt's recording, oldest first. */
+  notePaths: string[];
   link?: string;
+  error?: string;
+}
+
+export interface ReporterOptions {
+  /**
+   * Where to write the Markdown report for AI agents, relative to the config file, or `false` for no report.
+   * Default: `sentry-report.md` in Playwright's output folder (`test-results`).
+   */
+  markdownReport?: string | false;
+}
+
+const DEFAULT_REPORT = 'sentry-report.md';
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function readNote(path: string): Promise<SentryNote | null> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
+    return isNote(parsed) ? parsed : null;
+  } catch {
+    // Reported as unreadable.
+    return null;
+  }
 }
 
 function count(n: number, word: string): string {
@@ -73,30 +85,33 @@ interface Row {
 }
 
 function rowFor(t: RecordedTest): Row {
-  const mark = t.flaky ? '~' : '✘';
-  const base = { mark, title: clean(t.title), ...(t.link ? { link: t.link } : {}) };
-  if (!t.note) return { ...base, saw: 'The recording could not be read', rank: 5 };
-  const failed = t.note.calls.filter((c) => c.status === null || c.status >= 500);
-  const pageErrors = t.note.pageErrors ?? [];
-  const extra = (n: number) => (n > 0 ? ` (+${n} more)` : '');
-  const more = extra(failed.length - 1 + pageErrors.length);
-  const serverError = failed.filter((c) => c.status !== null).at(-1);
-  if (serverError)
-    return { ...base, saw: line(serverError.status, serverError.method, serverError.path) + more, rank: 0 };
-  if (pageErrors.length > 0) {
-    return { ...base, saw: `Page error: ${pageErrors.at(-1)}${extra(pageErrors.length - 1)}`, rank: 1 };
-  }
-  // Weaker than a 5xx: a request also gets no answer when the test ends or the page closes first.
-  const unanswered = failed.at(-1);
-  if (unanswered) return { ...base, saw: line(null, unanswered.method, unanswered.path) + more, rank: 2 };
-  const client = t.note.calls.filter((c) => c.status !== null && c.status >= 400).at(-1);
-  if (client) return { ...base, saw: line(client.status, client.method, client.path), rank: 3 };
-  const traces = t.note.calls.length + t.note.pageTraces.length;
-  if (traces > 0) return { ...base, saw: 'No server or page error', rank: 4 };
+  const saw = whatTestSaw(t.note);
+  const extra = saw.others > 0 ? ` (+${saw.others} more)` : '';
+  const text = (): string => {
+    switch (saw.kind) {
+      case 'server-error':
+      case 'no-answer':
+        return line(saw.call.status, saw.call.method, saw.call.path) + extra;
+      case 'page-error':
+        return `Page error: ${saw.pageError}${extra}`;
+      case 'client-error':
+        return line(saw.call.status, saw.call.method, saw.call.path);
+      case 'nothing':
+        return 'No server or page error';
+      case 'no-traces':
+        return (t.note?.untraced ?? []).length > 0
+          ? 'No traced request (see the setup gap below)'
+          : 'No traced requests';
+      case 'unreadable':
+        return 'The recording could not be read';
+    }
+  };
   return {
-    ...base,
-    saw: (t.note.untraced ?? []).length > 0 ? 'No traced request (see the setup gap below)' : 'No traced requests',
-    rank: 4,
+    mark: t.flaky ? '~' : '✘',
+    title: clean(t.title),
+    saw: text(),
+    rank: RANK[saw.kind],
+    ...(t.link ? { link: t.link } : {}),
   };
 }
 
@@ -216,23 +231,59 @@ export function formatSummary(tests: RecordedTest[], { width = 120, hyperlinks =
 }
 
 /**
- * Prints, after the run, which requests each failed test saw fail and a link to its Sentry errors.
+ * Prints, after the run, which requests each failed test saw fail and a link to its Sentry errors, and writes the same
+ * as a Markdown file an AI agent can work from.
  * Add it next to your usual reporter: `reporter: [['list'], ['@testdino/playwright-sentry/reporter']]`.
  */
 export default class SentryReporter implements Reporter {
   private readonly pending = new Map<string, Pending>();
+  private readonly unrecorded = new Set<TestCase>();
+  private readonly markdownReport: string | false | undefined;
+  private reportPath: string | null = null;
+  private started = false;
   private rootDir = '';
   private projects = 0;
+
+  constructor(options: ReporterOptions = {}) {
+    this.markdownReport = options.markdownReport;
+  }
 
   onBegin(config: FullConfig): void {
     this.rootDir = config.rootDir;
     this.projects = config.projects.length;
+    if (this.markdownReport === false) return;
+    const outputDir = config.projects[0]?.outputDir;
+    if (this.markdownReport) {
+      this.reportPath = resolve(config.configFile ? dirname(config.configFile) : process.cwd(), this.markdownReport);
+    } else if (outputDir) {
+      this.reportPath = join(outputDir, DEFAULT_REPORT);
+    }
+  }
+
+  onTestBegin(): void {
+    if (this.started) return;
+    this.started = true;
+    // When the first test starts, not at the end, so an interrupted run leaves no report about an earlier one.
+    // Not in onBegin, which `playwright test --list` calls too.
+    this.removeOldReport();
+  }
+
+  private removeOldReport(): void {
+    if (!this.reportPath) return;
+    try {
+      rmSync(this.reportPath, { force: true });
+    } catch (error) {
+      console.error(`[playwright-sentry] Old report not removed: ${message(error)}`);
+    }
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
+    // Playwright stopped it, on maxFailures or Ctrl-C: it did not fail.
+    if (result.status === 'interrupted') return;
     const note = result.attachments.find((a) => a.name === NOTE_ATTACHMENT && a.path);
     if (!note?.path) {
       // A retry that passed makes the test flaky: keep the failed attempt's recording, and onEnd labels it flaky.
+      if (result.status !== test.expectedStatus) this.unrecorded.add(test);
       return;
     }
     const link = result.attachments.find((a) => a.name === LINK_ATTACHMENT)?.body?.toString('utf8');
@@ -241,25 +292,42 @@ export default class SentryReporter implements Reporter {
     // With several projects (chromium, firefox), the same test fails once per project: name it, as Playwright does.
     const project = this.projects > 1 ? test.titlePath()[1] : '';
     const title = `${project ? `[${project}] ` : ''}${file}:${test.location.line} › ${test.titlePath().slice(3).join(' › ')}`;
+    // All of them: on a timeout the first says only that, and the second names the action that hung.
+    const error = (result.errors ?? [])
+      .map((e) => e.message ?? e.value ?? '')
+      .filter(Boolean)
+      .join('\n\n');
     // The last failed attempt wins: it is the one the run's result rests on.
-    this.pending.set(test.id, { test, title, notePath: note.path, ...(link ? { link } : {}) });
+    this.pending.set(test.id, {
+      test,
+      title,
+      file,
+      notePaths: [...(this.pending.get(test.id)?.notePaths ?? []), note.path],
+      ...(link ? { link } : {}),
+      ...(error ? { error } : {}),
+    });
   }
 
-  async onEnd(): Promise<void> {
+  async onEnd(result?: FullResult): Promise<void> {
+    // A run that failed before any test, as in globalSetup. A `--list` passes, and keeps the report.
+    if (!this.started && result && result.status !== 'passed') this.removeOldReport();
     const tests: RecordedTest[] = [];
     for (const p of this.pending.values()) {
-      let note: SentryNote | null = null;
-      try {
-        const parsed: unknown = JSON.parse(await readFile(p.notePath, 'utf8'));
-        if (isNote(parsed)) note = parsed;
-      } catch {
-        // Reported as unreadable.
-      }
+      const notes = await Promise.all(p.notePaths.map(readNote));
+      // The link holds what the test really used: a merged report has no `use`, and a spec can set its own org.
+      const { sentryOrg, sentryUrl }: Partial<SentryOptions> = p.link
+        ? linkSource(p.link)
+        : ((p.test.parent?.project()?.use ?? {}) as Partial<SentryOptions>);
       tests.push({
         title: p.title,
-        note,
+        file: p.file,
+        note: notes.at(-1) ?? null,
+        earlierNotes: notes.slice(0, -1).filter((n) => n !== null),
         ...(p.link ? { link: p.link } : {}),
+        ...(p.error ? { error: p.error } : {}),
         ...(p.test.outcome() === 'flaky' ? { flaky: true } : {}),
+        ...(sentryOrg ? { sentryOrg } : {}),
+        ...(sentryUrl ? { sentryUrl } : {}),
       });
     }
     try {
@@ -267,9 +335,24 @@ export default class SentryReporter implements Reporter {
       if (summary) console.log(summary);
     } catch (error) {
       // A summary is a help, never a reason to fail the run.
-      console.error(
-        `[playwright-sentry] Summary not printed: ${error instanceof Error ? error.message : String(error)}`
-      );
+      console.error(`[playwright-sentry] Summary not printed: ${message(error)}`);
+    }
+    await this.writeReport(tests);
+  }
+
+  private async writeReport(tests: RecordedTest[]): Promise<void> {
+    if (!this.reportPath || tests.length === 0) return;
+    try {
+      const unrecorded = [...this.unrecorded].filter((t) => t.outcome() === 'unexpected' && !this.pending.has(t.id));
+      const markdown = formatMarkdown(tests, {
+        unrecorded: unrecorded.length,
+        testDir: relative(process.cwd(), this.rootDir),
+      });
+      await mkdir(dirname(this.reportPath), { recursive: true });
+      await writeFile(this.reportPath, markdown);
+      console.log(`  Report for your AI agent: ${relative(process.cwd(), this.reportPath)}\n`);
+    } catch (error) {
+      console.error(`[playwright-sentry] Report not written: ${message(error)}`);
     }
   }
 

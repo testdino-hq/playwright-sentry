@@ -110,6 +110,35 @@ sentry issues your-org-slug/ --query "trace:[$TRACES]"
 
 Run it before the next test run, because Playwright empties `test-results/` when a run starts. `trace:[a,b,c]` finds errors with any of those trace ids, so 1 Sentry error behind 5 failed tests shows once.
 
+## The report for AI agents
+
+After a run with failures, the reporter writes `sentry-report.md` in Playwright's output folder (`test-results` by default) and prints its path. To put it somewhere else, or turn it off:
+
+```ts
+reporter: [
+  ['list'],
+  ['@testdino/playwright-sentry/reporter', { markdownReport: 'reports/failures.md' }], // or false
+],
+```
+
+The path is relative to your config file. The file at that path is deleted when the next run starts its first test, or when a run fails before any test, so a report is never about an older run.
+
+What is in it:
+
+- **Groups, most likely app errors first.** Tests that failed on the same request are 1 group. Ids in a path don't count, so `/orders/123` and `/orders/456` are the same request. Tests that saw no app error are grouped by spec file and Playwright's error. Tests that report to different Sentry organizations are never in 1 group.
+- **For each group:** 1 example of Playwright's error, a Sentry CLI command that finds the app errors, the Sentry link, and up to 20 of its tests.
+- **Steps for the agent,** like opening the event from this run, and saying so when Sentry has nothing instead of guessing.
+
+Good to know:
+
+- The report does not hold the Sentry errors themselves. The agent needs access to your Sentry.
+- A group's search uses up to 20 trace ids, from the tests that failed first. In a very large group, a rarer second bug can be missed: fix the first, then run again.
+- An id mixed with letters, like `ORD-1234`, is not seen as an id, so those paths stay in separate groups.
+- It has Playwright's error message, cut to 1,000 characters. URL query strings and the request headers Playwright logs are taken out, but text your page showed, or a value your test compared, stays. Check that before you share the file.
+- It says how many failed tests are missing from it because they don't use this package's `test`.
+- A test that Playwright stopped early, on `maxFailures` or Ctrl-C, is left out, because it did not fail.
+- With shards, `npx playwright merge-reports` writes 1 report for all of them when it runs with your config.
+
 ## What is recorded
 
 | Recorded                        | Never recorded               |
@@ -123,6 +152,8 @@ Run it before the next test run, because Playwright empties `test-results/` when
 The query string is dropped, but the path is kept as it is. If your app puts an email or a token in the path itself, like `/reset/<token>`, that path is recorded.
 
 A page crash is an error the page threw, or an exception it logged with `console.error`, the way a React error boundary does. Only its first line is kept, cut to 200 characters, like `TypeError: Cannot read properties of undefined (reading 'min')`. If your app puts personal data in an error message, that line is recorded.
+
+The [report for AI agents](#the-report-for-ai-agents) also has Playwright's error message for the failed test. The attached file does not.
 
 A failed test gets two attachments, shown in Playwright's HTML report:
 

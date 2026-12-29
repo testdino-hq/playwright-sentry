@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+Added:
+
+- A Markdown report for AI agents, `sentry-report.md` in Playwright's output folder, written after a run with failures. It groups the failed tests by what they saw and gives the Sentry search for each group. The reporter's `markdownReport` option moves it, or turns it off with `false`. It holds Playwright's error messages, which can contain text from the page; URL query strings and logged request headers are taken out.
+
+Fixed:
+
+- A test that Playwright stopped early, on `maxFailures` or Ctrl-C, is no longer listed as failed.
+
 ## 0.2.0 (2026-12-21)
 
 Added:

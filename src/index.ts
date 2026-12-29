@@ -13,6 +13,9 @@ import {
   type TestInfo,
   type WebError,
 } from '@playwright/test';
+import { orgSlug, sentrySearchUrl } from './link.js';
+
+export { orgSlug, sentrySearchUrl };
 
 export const SENTRY_NOTE_NAME = 'testdino-sentry.json';
 export const MAX_RECORDED_CALLS = 1000;
@@ -23,7 +26,6 @@ export const MAX_PATH_LENGTH = 512;
 export const MAX_UNTRACED = 20;
 export const MAX_PAGE_ERRORS = 10;
 export const MAX_PAGE_ERROR_LENGTH = 200;
-const MAX_LINK_TRACES = 20;
 // An envelope's header line is a few hundred bytes; decoding only this much keeps large uploads cheap.
 const ENVELOPE_HEADER_BYTES = 4096;
 // The sentry-trace meta tag sits in <head>.
@@ -34,7 +36,6 @@ const SENTRY_TRACE = /^([0-9a-f]{32})-[0-9a-f]{16}(?:-[01])?$/;
 const TRACE_ID = /^[0-9a-f]{32}$/;
 const SENTRY_META = /<meta\s+name=["']sentry-trace["']\s+content=["']([^"']+)["']/i;
 const SENTRY_META_REVERSED = /<meta\s+content=["']([^"']+)["']\s+name=["']sentry-trace["']/i;
-const ORG_SLUG = /^[a-z0-9][a-z0-9_-]*$/i;
 const UNTRACED_TYPES = new Set(['fetch', 'xhr', 'document']);
 // An app that catches its own crash (a React error boundary) logs it with console.error instead of throwing it.
 const LOGGED_EXCEPTION = /^(?:Uncaught\s+)?(?:[A-Z][A-Za-z0-9]*)?(?:Error|Exception)(?=:\s|\n|$)/;
@@ -286,16 +287,6 @@ export class SentryCallRecorder {
   }
 }
 
-/** The organization slug from `acme`, `acme.sentry.io` or `https://acme.sentry.io/`, or null when it is none of these. */
-export function orgSlug(org: string): string | null {
-  const slug = org
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .replace(/\/+$/, '')
-    .replace(/\.sentry\.io$/i, '');
-  return ORG_SLUG.test(slug) ? slug : null;
-}
-
 let warnedOrg: string | null = null;
 
 // Once per worker: without it a mistyped org gives no links and no reason why.
@@ -306,23 +297,6 @@ function warnBadOrg(org: string): void {
     `[playwright-sentry] sentryOrg "${org}" is not a Sentry organization slug, so failed tests get no Sentry link. ` +
       'Use the "acme" in acme.sentry.io.'
   );
-}
-
-export function sentrySearchUrl(org: string, traceIds: string[], sentryUrl?: string): string | null {
-  const slug = orgSlug(org);
-  if (!slug || traceIds.length === 0) return null;
-  org = slug;
-  // The newest ids only: a query of hundreds of ids makes a URL too long to open.
-  const query = encodeURIComponent(`trace:[${traceIds.slice(-MAX_LINK_TRACES).join(',')}]`);
-  if (!sentryUrl) return `https://${org}.sentry.io/issues/?query=${query}&statsPeriod=14d`;
-  let host: URL;
-  try {
-    host = new URL(sentryUrl);
-  } catch {
-    return null;
-  }
-  if (host.protocol !== 'https:' && host.protocol !== 'http:') return null;
-  return `${host.origin}${host.pathname.replace(/\/+$/, '')}/organizations/${org}/issues/?query=${query}&statsPeriod=14d`;
 }
 
 // Path attachment, not body: the reporter uploads only attachments that have a file path.

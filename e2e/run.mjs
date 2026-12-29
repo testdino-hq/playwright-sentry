@@ -1,7 +1,7 @@
 // Runs the end-to-end specs in a real browser and checks what each failed test attached.
 // The specs fail on purpose, so Playwright's own exit code is not the result: this script's is.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -203,6 +203,26 @@ check(
   'summary: passing test is not listed',
   !output.slice(output.indexOf('Sentry: 7 failed')).includes('passing test attaches nothing')
 );
+
+// 8. The Markdown report for AI agents.
+{
+  const file = join(here, 'test-results/sentry-report.md');
+  const md = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  check('report: written, and its path printed', md !== '' && output.includes('sentry-report.md'));
+  check('report: counts the failed tests', md.includes('7 failed tests, in '), md.slice(0, 200));
+  check(
+    'report: tests that saw the same failed call share a group',
+    /^## \d+\. `500 GET \/api\/cart` \(3 tests\)$/m.test(md),
+    (md.match(/^## .*/gm) ?? []).join(' | ')
+  );
+  check(
+    'report: gives a search for the trace in the right org',
+    new RegExp(`sentry issue list acme/ --query "trace:\\[[0-9a-f,]*${TRACE_API}`).test(md)
+  );
+  check("report: has Playwright's error, without colour codes", md.includes('Error: ') && !md.includes('\u001b'));
+  check('report: says where the test paths start', md.includes('Test paths start from `e2e/specs`.'));
+  check('report: lists the setup gap', md.includes('- `502 GET /api/untraced`'));
+}
 
 if (failures.length > 0) {
   console.error(output);

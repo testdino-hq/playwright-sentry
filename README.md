@@ -103,6 +103,8 @@ TypeError: Cannot destructure property 'rate' of 'TAX_RATES[country]' as it is u
 
 The store ships to India, but nobody added a tax rate for it. The test was right; the app was broken.
 
+It also writes a report you can hand to an AI agent: see [Give the failures to your AI agent](#give-the-failures-to-your-ai-agent).
+
 The same link and a small `testdino-sentry.json` file are attached to the failed test in Playwright's HTML report. Passing tests get nothing.
 
 ## Reading the results
@@ -122,11 +124,21 @@ In a terminal, "Open in Sentry" is a clickable link. In CI, the full links are p
 
 A link can sometimes open an empty search. The [guide](docs/guide.md#when-a-link-finds-nothing) explains why and how to fix it.
 
+## Give the failures to your AI agent
+
+After a run with failures, the package writes `test-results/sentry-report.md`. Tell your agent:
+
+> Read test-results/sentry-report.md and find the cause of each failure.
+
+The report groups the failed tests by what they saw, so 1,000 tests that failed on the same request are 1 section, not 1,000. Each section has the Sentry search that finds the error. The agent runs it with your own Sentry access, through the [Sentry CLI](https://cli.sentry.dev) or Sentry's MCP server.
+
+To move the report or turn it off, see the [guide](docs/guide.md#the-report-for-ai-agents).
+
 ## How it works, in short
 
 Sentry gives each page load an id, called a trace id, and puts it on every request your app makes and every error it reports. While a test runs, this package notes the trace ids it sees. When the test fails, it saves them and builds a Sentry search for them.
 
-It never calls Sentry and sends nothing anywhere. It saves trace ids, the method, path and status of each request, and the first line of any page crash. It never saves query strings, request or response bodies, headers or cookies. Details: [what is recorded](docs/guide.md#what-is-recorded) and [how it works](docs/how-it-works.md).
+It never calls Sentry and sends nothing anywhere. It saves trace ids, the method, path and status of each request, and the first line of any page crash. It never saves query strings, request or response bodies, headers or cookies. The report for AI agents also has Playwright's error message, with URL query strings and logged request headers taken out. Details: [what is recorded](docs/guide.md#what-is-recorded) and [how it works](docs/how-it-works.md).
 
 ## Try the demo
 
@@ -152,6 +164,7 @@ The [guide](docs/guide.md) covers:
 - [Self-hosted Sentry](docs/guide.md#self-hosted-sentry)
 - [When a link finds nothing](docs/guide.md#when-a-link-finds-nothing)
 - [All errors behind a run, in one list](docs/guide.md#all-errors-behind-a-run)
+- [The report for AI agents](docs/guide.md#the-report-for-ai-agents)
 - [What is recorded](docs/guide.md#what-is-recorded)
 - [Limits](docs/guide.md#limits)
 
